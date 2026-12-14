@@ -1,0 +1,51 @@
+# Project build directories (explicit targets, avoiding catch-all build*/)
+/build/
+/build_host/
+/build_s31/
+/build_s3_ws/
+/build_s3_m5/
+/build_c3/
+/build_host_asan/
+
+# ESP-IDF generated root config & lockfile (boards use boards/*/sdkconfig.defaults)
+/sdkconfig
+/dependencies.lock
+
+# Local caches & simulator NVS state
+/.cache/
+*.sim_nvs
+/qa_*.png
+
+# IDE settings
+/.vscode/
+/.idea/
+
+# >>> crenet-governance >>>
+.agents/rules/governance
+.agents/hooks.json
+.claude/hooks/check_assets.sh
+# Unambiguous Native / CMake / ESP-IDF / OS Artifacts
+cmake-build-*/
+_deps/
+managed_components/
+.ccache/
+sdkconfig.old
+*.o
+*.obj
+*.a
+*.elf
+*.uf2
+.DS_Store
+.agents/skills/atomic-commit-chain
+.claude/skills/atomic-commit-chain
+.claude/settings.json
+.geminiignore
+.aiexclude
+.cursorignore
+.claudeignore
+.clineignore
+.rooignore
+.aiderignore
+.codeiumignore
+.rgignore
+# <<< crenet-governance <<<

@@ -1,0 +1,101 @@
+# Crenet Games Canonical AI Agent & Search Ignore (.aiignore)
+# Managed via governance submodule (`./governance/setup.sh`).
+# Add project-specific ignore rules above the fenced crenet-governance block.
+# Vendor-specific ignore files (.geminiignore, .aiexclude, .cursorignore, .claudeignore,
+# .clineignore, .rooignore, .aiderignore, .codeiumignore, .rgignore) symlink to `.aiignore`.
+
+# Project build directories & generated root state
+/build_host/
+/build_s31/
+/build_s3_ws/
+/build_s3_m5/
+/build_c3/
+/sdkconfig
+/.cache/
+*.sim_nvs
+/qa_*.png
+
+# >>> crenet-governance >>>
+# Dependencies & Virtual Environments
+node_modules/
+**/node_modules/
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+**/.pytest_cache/
+.ruff_cache/
+**/.ruff_cache/
+.mypy_cache/
+**/.mypy_cache/
+_deps/
+**/_deps/
+managed_components/
+**/managed_components/
+
+# Build, Bundle & Coverage Outputs
+dist/
+**/dist/
+build/
+**/build/
+cmake-build-*/
+**/cmake-build-*/
+.ccache/
+.next/
+out/
+coverage/
+**/coverage/
+htmlcov/
+.coverage
+coverage.json
+coverage.xml
+*.js.map
+*.css.map
+*.d.ts.map
+*.tsbuildinfo
+sdkconfig.old
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.elf
+*.uf2
+
+# Lockfiles (high-token noise for AI context indexers)
+package-lock.json
+**/package-lock.json
+pnpm-lock.yaml
+**/pnpm-lock.yaml
+yarn.lock
+**/yarn.lock
+uv.lock
+**/uv.lock
+dependencies.lock
+**/dependencies.lock
+
+# Binary Archives, Databases, Scratch Captures & Media Blobs
+*.zip
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.mp4
+*.webm
+*.ogg
+*.wav
+artifacts/storefront/*
+!artifacts/storefront/README.md
+
+# Secrets & Local State
+.DS_Store
+.env
+.env.*
+!.env.example
+.TODO
+TODO.md
+.git/
+# <<< crenet-governance <<<
