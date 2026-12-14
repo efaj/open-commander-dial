@@ -1424,4 +1424,77 @@ bool CommanderEngine::merge_remote_table_registers(const StateSnapshot& remote, 
     changed |= rng_updated;
     return changed;
 }
+
+bool CommanderEngine::merge_remote_seat_registers(const StateSnapshot& remote, uint64_t now_ms,
+                                                  bool cfg_updated, const bool prev_ko[kMaxSeats]) {
+    bool changed = false;
+    for (uint8_t i = 0; i < kMaxSeats; ++i) {
+        changed |= merge_lww_register(life_[i], remote.life[i], [](const LifeRegister& a, const LifeRegister& b) {
+            return a.value < b.value;
+        });
+        changed |= merge_lww_register(counters_[i], remote.counters[i], [](const CountersRegister& a, const CountersRegister& b) {
+            if (a.tax_primary_steps != b.tax_primary_steps) return a.tax_primary_steps < b.tax_primary_steps;
+            if (a.tax_partner_steps != b.tax_partner_steps) return a.tax_partner_steps < b.tax_partner_steps;
+            if (a.poison != b.poison) return a.poison < b.poison;
+            if (a.auto_cmdr_life_sub != b.auto_cmdr_life_sub) return a.auto_cmdr_life_sub < b.auto_cmdr_life_sub;
+            if (a.has_partner != b.has_partner) return a.has_partner < b.has_partner;
+            if (a.citys_blessing != b.citys_blessing) return a.citys_blessing < b.citys_blessing;
+            if (a.is_ko != b.is_ko) return a.is_ko < b.is_ko;
+            if (a.energy != b.energy) return a.energy < b.energy;
+            if (a.rad != b.rad) return a.rad < b.rad;
+            if (a.experience != b.experience) return a.experience < b.experience;
+            if (a.ring_tier != b.ring_tier) return a.ring_tier < b.ring_tier;
+            return a.speed < b.speed;
+        });
+        for (uint8_t j = 0; j < kMaxSeats; ++j) {
+            changed |= merge_lww_register(cmd_dmg_[i][j], remote.cmd_dmg[i][j], [](const CmdDmgRegister& a, const CmdDmgRegister& b) {
+                if (a.primary != b.primary) return a.primary < b.primary;
+                return a.partner < b.partner;
+            });
+        }
+    }
+
+    bool ko_changed = false;
+    for (uint8_t i = 0; i < kMaxSeats; ++i) {
+        clear_lethal_suppression_if_recovered(i);
+        if (counters_[i].is_ko != prev_ko[i]) {
+            ko_changed = true;
+            checkpoint_dirty_ = true;
+        }
+    }
+    if (ko_changed || cfg_updated) {
+        update_victory_state(now_ms);
+    }
+    return changed;
+}
+
+void CommanderEngine::log_remote_coalesced_diffs(const RemoteSyncBaseline& prev, bool turn_updated,
+                                                 bool storm_updated, uint64_t now_ms) {
+    for (uint8_t i = 0; i < kMaxSeats; ++i) {
+        if (life_[i].value != prev.prev_life[i]) {
+            log_field_coalesced(FieldKind::Life, i, 0, prev.prev_life[i], life_[i].value, now_ms);
+        }
+        const auto& nc = counters_[i];
+        const auto& oc = prev.prev_ctr[i];
+        if (nc.poison != oc.poison) log_field_coalesced(FieldKind::Poison, i, 0, oc.poison, nc.poison, now_ms);
+        if (nc.energy != oc.energy) log_field_coalesced(FieldKind::Energy, i, 0, oc.energy, nc.energy, now_ms);
+        if (nc.rad != oc.rad) log_field_coalesced(FieldKind::Rad, i, 0, oc.rad, nc.rad, now_ms);
+        if (nc.experience != oc.experience) log_field_coalesced(FieldKind::Experience, i, 0, oc.experience, nc.experience, now_ms);
+        if (nc.tax_primary_steps != oc.tax_primary_steps) log_field_coalesced(FieldKind::TaxPrimary, i, 0, oc.tax_primary_steps, nc.tax_primary_steps, now_ms);
+        if (nc.tax_partner_steps != oc.tax_partner_steps) log_field_coalesced(FieldKind::TaxPartner, i, 0, oc.tax_partner_steps, nc.tax_partner_steps, now_ms);
+        if (nc.ring_tier != oc.ring_tier) log_field_coalesced(FieldKind::RingTier, i, 0, oc.ring_tier, nc.ring_tier, now_ms);
+        if (nc.speed != oc.speed) log_field_coalesced(FieldKind::Speed, i, 0, oc.speed, nc.speed, now_ms);
+        for (uint8_t j = 0; j < kMaxSeats; ++j) {
+            if (cmd_dmg_[i][j].primary != prev.prev_cmd[i][j].primary) {
+                log_field_coalesced(FieldKind::CmdPrimary, i, j, prev.prev_cmd[i][j].primary, cmd_dmg_[i][j].primary, now_ms);
+            }
+            if (cmd_dmg_[i][j].partner != prev.prev_cmd[i][j].partner) {
+                log_field_coalesced(FieldKind::CmdPartner, i, j, prev.prev_cmd[i][j].partner, cmd_dmg_[i][j].partner, now_ms);
+            }
+        }
+    }
+    if (storm_updated && storm_.count != prev.prev_storm && !(turn_updated && storm_.count == 0)) {
+        log_field_coalesced(FieldKind::Storm, 0, 0, prev.prev_storm, storm_.count, now_ms);
+    }
+}
 } // namespace core
