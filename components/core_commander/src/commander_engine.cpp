@@ -756,4 +756,86 @@ void CommanderEngine::pick_random_first_player(uint32_t entropy, uint64_t now_ms
     }
     dirty_sync_ = true;
 }
+
+uint8_t CommanderEngine::trigger_rng(uint8_t actor_seat, RngKind kind, uint32_t entropy, uint64_t now_ms) {
+    if (kind == RngKind::FirstPlayer) {
+        pick_random_first_player(entropy, now_ms, actor_seat);
+        return turn_.active_seat;
+    }
+    if (kind == RngKind::None) {
+        return 0;
+    }
+    ensure_active_epoch();
+    const uint8_t resolved_actor = (actor_seat < kMaxSeats) ? actor_seat : home_seat_;
+    const uint32_t mixed = entropy ^ static_cast<uint32_t>(now_ms * 2654435761UL) ^ node_id_ ^
+                           (static_cast<uint32_t>(stamp_seq(rng_.stamp) + 1U) * 0x9E3779B9U);
+
+    uint8_t res = 0;
+    if (kind == RngKind::Coin) {
+        res = static_cast<uint8_t>(mixed & 0x01U);
+    } else if (kind == RngKind::D6) {
+        res = static_cast<uint8_t>((mixed % 6U) + 1U);
+    } else if (kind == RngKind::D20) {
+        res = static_cast<uint8_t>((mixed % 20U) + 1U);
+    }
+
+    rng_.actor_seat = resolved_actor;
+    rng_.kind = kind;
+    rng_.result = res;
+    rng_.stamp = next_stamp(rng_.stamp);
+
+    if (event_log_ != nullptr) {
+        if (kind == RngKind::Coin) {
+            event_log_->record_discrete(LogEventKind::CoinFlip, resolved_actor, 0, 0, res, now_ms);
+        } else {
+            const uint8_t sides = (kind == RngKind::D6) ? 6U : 20U;
+            event_log_->record_discrete(LogEventKind::DiceRoll, resolved_actor, sides, 0, res, now_ms);
+        }
+    }
+    dirty_sync_ = true;
+    return res;
+}
+
+void CommanderEngine::set_table_config(uint8_t seat_count, int16_t starting_life, uint64_t now_ms) {
+    const uint8_t clamped_seats = std::clamp(seat_count, kMinSeats, kMaxSeats);
+    const int16_t clamped_life = normalize_starting_life(starting_life);
+    if (table_cfg_.seat_count == clamped_seats && table_cfg_.starting_life == clamped_life) {
+        return;
+    }
+    ensure_active_epoch();
+    table_cfg_.seat_count = clamped_seats;
+    table_cfg_.starting_life = clamped_life;
+    table_cfg_.stamp = next_stamp(table_cfg_.stamp);
+    if (turn_.active_seat >= table_cfg_.seat_count) {
+        turn_.active_seat = 0;
+        turn_.stamp = next_stamp(turn_.stamp);
+    }
+    update_victory_state(now_ms);
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::reset_new_game(uint8_t seat_count, int16_t starting_life, uint64_t now_ms) {
+    game_epoch_ = next_nonzero_epoch(game_epoch_);
+    max_observed_seq_ = 0;
+    local_turn_anchor_ms_ = now_ms;
+    reset_registers(seat_count, starting_life);
+    checkpoint_dirty_ = false;
+    if (nvs_ != nullptr) {
+        (void)nvs_->clear_match_checkpoint();
+    }
+    if (owner_cfg_.active_deck_slot >= 0 && owner_cfg_.active_deck_slot < static_cast<int8_t>(kMaxDeckPresets)) {
+        const DeckPreset& d = owner_cfg_.decks[owner_cfg_.active_deck_slot];
+        if (d.used) {
+            set_partner(home_seat_, d.partner_enabled, now_ms);
+            set_auto_cmdr_life(home_seat_, d.auto_cmdr_life, now_ms);
+        }
+    }
+    recompute_effective_colors();
+    if (event_log_ != nullptr) {
+        event_log_->clear(now_ms);
+        event_log_->record_discrete(LogEventKind::GameReset, table_cfg_.seat_count, 0,
+                                    0, table_cfg_.starting_life, now_ms);
+    }
+    dirty_sync_ = true;
+}
 } // namespace core
