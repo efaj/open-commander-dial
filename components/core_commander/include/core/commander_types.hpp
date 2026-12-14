@@ -248,4 +248,140 @@ struct LifeRegister {
     int16_t value{kDefaultStartingLife};
     uint16_t stamp{0};
 };
+
+struct CountersRegister {
+    uint8_t tax_primary_steps{0};  // 0..15 (+0..+30 mana)
+    uint8_t tax_partner_steps{0};  // 0..15 (+0..+30 mana)
+    uint8_t poison{0};             // 0..31
+    bool auto_cmdr_life_sub{true};
+    bool has_partner{false};
+    bool citys_blessing{false};
+    bool is_ko{false};
+    uint8_t energy{0};             // 0..127
+    uint8_t rad{0};                // 0..31
+    uint8_t experience{0};         // 0..63
+    uint8_t ring_tier{0};          // 0..4
+    uint8_t speed{0};              // 0..4
+    uint16_t stamp{0};
+};
+
+struct ProtocolMismatchState {
+    bool active{false};
+    bool dismissed{false};
+    uint8_t remote_ver{0};
+    bool remote_is_newer{false};
+    uint64_t last_seen_ms{0};
+};
+
+struct CmdDmgRegister {
+    uint8_t primary{0};
+    uint8_t partner{0};
+    uint16_t stamp{0};
+};
+
+struct TableConfigRegister {
+    uint8_t seat_count{kDefaultSeats};
+    int16_t starting_life{kDefaultStartingLife};
+    uint16_t stamp{0};
+};
+
+struct FlagSeatRegister {
+    uint8_t seat{kNoSeat};
+    uint16_t stamp{0};
+};
+
+struct TurnRegister {
+    uint8_t active_seat{0};
+    bool is_paused{false};
+    uint8_t picker_nonce{0};       // 0..31
+    uint16_t base_elapsed_sec{0};
+    uint16_t stamp{0};
+};
+
+struct StormRegister {
+    uint8_t count{0};              // 0..63
+    uint16_t stamp{0};
+};
+
+struct DayNightRegister {
+    DayNight state{DayNight::None};
+    uint16_t stamp{0};
+};
+
+struct TableRngRegister {
+    uint8_t actor_seat{0};         // 0..5
+    RngKind kind{RngKind::None};   // None, Coin, D6, D20, FirstPlayer
+    uint8_t result{0};             // Coin: 0/1; D6: 1..6; D20: 1..20; FirstPlayer: 0..5
+    uint16_t stamp{0};
+};
+
+struct GestureSlot {
+    bool active{false};
+    FieldKind kind{FieldKind::None};
+    uint8_t seat{0};
+    uint8_t sub{0};
+    int32_t anchor_value{0};
+    int32_t pending_delta{0};
+    uint64_t last_input_ms{0};
+};
+
+struct DeltaPreview {
+    int16_t delta{0};
+    uint64_t last_edit_ms{0};
+};
+
+struct PeerPresence {
+    uint32_t node_id{0};
+    uint64_t last_seen_ms{0};
+    uint8_t home_seat{kNoSeat};
+    uint8_t focus_seat{0x0F};
+    FieldKind focus_field{FieldKind::None};
+};
+
+struct StateSnapshot {
+    uint16_t pod_id{0};
+    uint16_t game_epoch{0};
+    uint32_t sender_node_id{0};
+    uint8_t writer_slot{0};
+    bool sender_is_host{false};
+    uint8_t focus_seat{0x0F};
+    FieldKind focus_field{FieldKind::None};
+    uint8_t seat_presence_mask{0};
+
+    TableConfigRegister table_cfg{};
+    FlagSeatRegister monarch{};
+    FlagSeatRegister initiative{};
+    TurnRegister turn{};
+    uint16_t live_turn_elapsed_sec{0};
+    StormRegister storm{};
+    DayNightRegister day_night{};
+    TableRngRegister rng{};
+
+    LifeRegister life[kMaxSeats]{};
+    CountersRegister counters[kMaxSeats]{};
+    CmdDmgRegister cmd_dmg[kMaxSeats][kMaxSeats]{};
+};
+
+struct BeaconInfo {
+    uint16_t pod_id{0};
+    uint16_t game_epoch{0};
+    uint32_t host_node_id{0};
+    uint8_t writer_slot{0};
+    uint8_t wifi_channel{6};
+    uint8_t seat_presence_mask{0};
+    uint16_t live_turn_elapsed_sec{0};
+    uint32_t slot_leases[kMaxWriters]{};
+    uint8_t slot_home_seat[kMaxWriters]{kNoSeat, kNoSeat, kNoSeat, kNoSeat,
+                                       kNoSeat, kNoSeat, kNoSeat, kNoSeat};
+    uint8_t seat_profile_rev[kMaxSeats]{};
+};
+
+struct HelloInfo {
+    uint16_t pod_id{0};
+    uint16_t game_epoch{0};
+    uint32_t node_id{0};
+    uint8_t preferred_seat{0};
+    uint8_t capabilities_flags{0};
+};
+
 } // namespace core
