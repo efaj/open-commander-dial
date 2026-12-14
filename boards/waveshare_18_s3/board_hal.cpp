@@ -90,5 +90,125 @@ public:
         caps_.has_haptics = true;
         caps_.has_battery_monitor = true;
     }
+
+    void init_peripherals() {
+        if (inited_) return;
+        inited_ = true;
+
+        gpio_config_t rot_cfg{};
+        rot_cfg.pin_bit_mask = (1ULL << kRotCwPin) | (1ULL << kRotCcwPin);
+        rot_cfg.mode = GPIO_MODE_INPUT;
+        rot_cfg.pull_up_en = GPIO_PULLUP_ENABLE;
+        rot_cfg.intr_type = GPIO_INTR_NEGEDGE;
+        gpio_config(&rot_cfg);
+#if defined(SOC_GPIO_SUPPORT_PIN_GLITCH_FILTER) && SOC_GPIO_SUPPORT_PIN_GLITCH_FILTER && __has_include("driver/gpio_filter.h")
+        auto enable_pin_glitch_filter = [](gpio_num_t pin) {
+            gpio_pin_glitch_filter_config_t fcfg{};
+            fcfg.clk_src = GLITCH_FILTER_CLK_SRC_DEFAULT;
+            fcfg.gpio_num = pin;
+            gpio_glitch_filter_handle_t fhandle = nullptr;
+            if (gpio_new_pin_glitch_filter(&fcfg, &fhandle) == ESP_OK && fhandle != nullptr) {
+                (void)gpio_glitch_filter_enable(fhandle);
+            }
+        };
+        enable_pin_glitch_filter(kRotCwPin);
+        enable_pin_glitch_filter(kRotCcwPin);
+#endif
+        (void)gpio_install_isr_service(0);
+        gpio_isr_handler_add(kRotCwPin, rot_cw_isr, nullptr);
+        gpio_isr_handler_add(kRotCcwPin, rot_ccw_isr, nullptr);
+
+        // Battery ADC on GPIO 1
+        adc_unit_t unit = ADC_UNIT_1;
+        adc_channel_t chan = ADC_CHANNEL_0;
+        if (adc_oneshot_io_to_channel(static_cast<int>(kBatAdcPin), &unit, &chan) == ESP_OK) {
+            adc_oneshot_unit_init_cfg_t ucfg{};
+            ucfg.unit_id = unit;
+            if (adc_oneshot_new_unit(&ucfg, &adc_handle_) == ESP_OK && adc_handle_ != nullptr) {
+                adc_oneshot_chan_cfg_t ccfg{};
+                ccfg.atten = ADC_ATTEN_DB_12;
+                ccfg.bitwidth = ADC_BITWIDTH_DEFAULT;
+                if (adc_oneshot_config_channel(adc_handle_, chan, &ccfg) == ESP_OK) {
+                    bat_chan_ = chan;
+                    bat_adc_ready_ = true;
+#if defined(ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED) && ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+                    adc_cali_curve_fitting_config_t cal_cfg{};
+                    cal_cfg.unit_id = unit;
+                    cal_cfg.chan = chan;
+                    cal_cfg.atten = ADC_ATTEN_DB_12;
+                    cal_cfg.bitwidth = ADC_BITWIDTH_DEFAULT;
+                    (void)adc_cali_create_scheme_curve_fitting(&cal_cfg, &adc_cali_handle_);
+#endif
+                }
+            }
+        }
+
+        i2c_master_bus_config_t bus_cfg{};
+        bus_cfg.i2c_port = I2C_NUM_0;
+        bus_cfg.sda_io_num = kI2cSda;
+        bus_cfg.scl_io_num = kI2cScl;
+        bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
+        bus_cfg.glitch_ignore_cnt = 7;
+        bus_cfg.flags.enable_internal_pullup = true;
+        i2c_master_bus_handle_t bus = nullptr;
+        if (i2c_new_master_bus(&bus_cfg, &bus) == ESP_OK && bus != nullptr) {
+            i2c_device_config_t tcfg{};
+            tcfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+            tcfg.device_address = kCst816Addr;
+            tcfg.scl_speed_hz = 400000;
+            (void)i2c_master_bus_add_device(bus, &tcfg, &g_touch_dev);
+
+            i2c_device_config_t hcfg{};
+            hcfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+            hcfg.device_address = kDrv2605Addr;
+            hcfg.scl_speed_hz = 400000;
+            (void)i2c_master_bus_add_device(bus, &hcfg, &g_haptic_dev);
+        }
+    }
+
+    const hal::BoardCapabilities& capabilities() const override { return caps_; }
+
+    hal::InputSnapshot poll_input() override {
+        init_peripherals();
+        hal::InputSnapshot snap{};
+        portENTER_CRITICAL(&g_rot_mux);
+        snap.encoder_delta = static_cast<int16_t>(g_rot_decoder.take_pending_delta());
+        portEXIT_CRITICAL(&g_rot_mux);
+
+        if (bat_adc_ready_) {
+            const uint64_t now_ms = static_cast<uint64_t>(esp_timer_get_time() / 1000LL);
+            if (!bat_sampled_ || (now_ms - last_bat_ms_) >= hal::BatteryMonitor::kDefaultSampleIntervalMs) {
+                last_bat_ms_ = now_ms;
+                bat_sampled_ = true;
+                int raw = 0;
+                if (adc_oneshot_read(adc_handle_, bat_chan_, &raw) == ESP_OK) {
+                    int mv = 0;
+                    if (adc_cali_handle_ != nullptr && adc_cali_raw_to_voltage(adc_cali_handle_, raw, &mv) == ESP_OK) {
+                        bat_mon_.update_adc_mv(static_cast<uint16_t>(mv > 0 ? mv : 0));
+                    } else {
+                        const uint16_t est_mv = static_cast<uint16_t>((std::max(raw, 0) * 3300) / 4095);
+                        bat_mon_.update_adc_mv(est_mv);
+                    }
+                }
+            }
+        }
+
+        if (g_touch_dev != nullptr) {
+            uint8_t reg = 0x02;
+            uint8_t data[5]{};
+            if (i2c_master_transmit_receive(g_touch_dev, &reg, 1, data, sizeof(data), 10) == ESP_OK &&
+                (data[0] & 0x0FU) > 0) {
+                snap.touch_pressed = true;
+                snap.touch_x = static_cast<uint16_t>(((data[1] & 0x0FU) << 8) | data[2]);
+                snap.touch_y = static_cast<uint16_t>(((data[3] & 0x0FU) << 8) | data[4]);
+            }
+        }
+        last_touch_pressed_ = snap.touch_pressed;
+        if (snap.touch_pressed) {
+            last_touch_x_ = snap.touch_x;
+            last_touch_y_ = snap.touch_y;
+        }
+        return snap;
+    }
 } // namespace
 } // namespace hal
