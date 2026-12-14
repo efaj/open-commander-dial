@@ -1802,4 +1802,122 @@ bool CommanderEngine::seat_needs_lethal_prompt(uint8_t seat, uint64_t now_ms) co
     }
     return ((lethal_suppressed_mask_ >> seat) & 1U) == 0U;
 }
+
+uint8_t CommanderEngine::living_seat_count() const {
+    const uint8_t count = std::clamp(table_cfg_.seat_count, kMinSeats, kMaxSeats);
+    uint8_t living = 0;
+    for (uint8_t s = 0; s < count; ++s) {
+        if (!counters_[s].is_ko) {
+            ++living;
+        }
+    }
+    return living;
+}
+
+bool CommanderEngine::is_seat_remotely_edited(uint8_t seat, uint64_t now_ms) const {
+    if (seat >= kMaxSeats) {
+        return false;
+    }
+    for (uint8_t i = 0; i < kMaxWriters; ++i) {
+        const PeerPresence& p = peers_[i];
+        if (p.node_id != 0 && p.node_id != node_id_ &&
+            p.focus_seat == seat && p.focus_field != FieldKind::None &&
+            (now_ms - p.last_seen_ms) <= 1500ULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void CommanderEngine::mark_sync_broadcasted(uint64_t now_ms) {
+    dirty_sync_ = false;
+    last_sync_tx_ms_ = now_ms;
+}
+
+bool CommanderEngine::should_broadcast_sync(uint64_t now_ms) const {
+    return dirty_sync_ && (now_ms - last_sync_tx_ms_) >= kBroadcastThrottleMs;
+}
+
+bool CommanderEngine::should_broadcast_beacon(uint64_t now_ms) const {
+    return is_host_ && (now_ms - last_beacon_tx_ms_) >= kBeaconIntervalMs;
+}
+
+void CommanderEngine::mark_beacon_broadcasted(uint64_t now_ms) {
+    last_beacon_tx_ms_ = now_ms;
+}
+
+void CommanderEngine::recompute_effective_colors() {
+    bool used[kMaxPaletteColors]{};
+    const uint8_t sc = std::clamp(table_cfg_.seat_count, kMinSeats, kMaxSeats);
+
+    auto assign_first_free = [&](uint8_t s) {
+        const uint8_t pref = seat_profiles_[s].preferred_color_id;
+        const uint8_t desired = (pref < kMaxPaletteColors) ? pref : static_cast<uint8_t>(s % kMaxPaletteColors);
+        for (uint8_t off = 0; off < kMaxPaletteColors; ++off) {
+            const uint8_t c = static_cast<uint8_t>((desired + off) % kMaxPaletteColors);
+            if (!used[c]) {
+                used[c] = true;
+                effective_color_id_[s] = c;
+                return;
+            }
+        }
+        effective_color_id_[s] = desired;
+    };
+
+    // Pass 1: physical dial owners get priority among active seats
+    for (uint8_t s = 0; s < sc; ++s) {
+        if (seat_profiles_[s].owner_node_id != 0) {
+            assign_first_free(s);
+        }
+    }
+    // Pass 2: unclaimed / ephemeral guest active seats
+    for (uint8_t s = 0; s < sc; ++s) {
+        if (seat_profiles_[s].owner_node_id == 0) {
+            assign_first_free(s);
+        }
+    }
+    // Pass 3: inactive seats
+    for (uint8_t s = sc; s < kMaxSeats; ++s) {
+        assign_first_free(s);
+    }
+}
+
+void CommanderEngine::project_owner_to_seat(uint64_t now_ms, bool apply_deck_counters) {
+    if (home_seat_ >= kMaxSeats) {
+        return;
+    }
+    SeatProfile& sp = seat_profiles_[home_seat_];
+    sp = SeatProfile{};
+    sp.owner_node_id = node_id_;
+    sp.profile_rev = (owner_cfg_.profile_rev == 0) ? 1U : owner_cfg_.profile_rev;
+    sp.is_ephemeral_guest = false;
+    sp.preferred_color_id = (owner_cfg_.preferred_color_id < kMaxPaletteColors)
+                                ? owner_cfg_.preferred_color_id
+                                : kAutoColorId;
+    sanitize_ascii_field(owner_cfg_.nickname, sp.nickname, 12, false);
+    sanitize_ascii_field(owner_cfg_.arc_tag, sp.arc_tag, 4, true);
+    if (sp.arc_tag[0] == '\0' && sp.nickname[0] != '\0') {
+        derive_arc_tag(sp.nickname, sp.arc_tag);
+    }
+
+    if (owner_cfg_.active_deck_slot >= 0 && owner_cfg_.active_deck_slot < static_cast<int8_t>(kMaxDeckPresets)) {
+        const DeckPreset& d = owner_cfg_.decks[owner_cfg_.active_deck_slot];
+        if (d.used) {
+            sanitize_ascii_field(d.deck_name, sp.deck_name, 16, false);
+            sp.mana_mask = static_cast<uint8_t>(d.mana_mask & 0x3FU);
+            sp.partner_enabled = d.partner_enabled;
+            sp.auto_cmdr_life = d.auto_cmdr_life;
+            sp.default_counter_focus = d.default_counter_focus;
+            if (apply_deck_counters) {
+                set_partner(home_seat_, d.partner_enabled, now_ms);
+                set_auto_cmdr_life(home_seat_, d.auto_cmdr_life, now_ms);
+            }
+        } else {
+            owner_cfg_.active_deck_slot = -1;
+        }
+    }
+
+    recompute_effective_colors();
+    dirty_profile_mask_ |= static_cast<uint8_t>(1U << home_seat_);
+}
 } // namespace core
