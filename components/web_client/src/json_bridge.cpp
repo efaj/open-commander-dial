@@ -479,4 +479,92 @@ size_t format_log_page_json(uint16_t epoch, const core::GameEventLog* log,
     return pos;
 }
 
+size_t format_device_info_json(const hal::BoardCapabilities& caps, uint16_t pod_id, std::span<char> out_buf,
+                               const char* ota_state) {
+    if (out_buf.empty()) {
+        return 0;
+    }
+    const int n = std::snprintf(
+        out_buf.data(), out_buf.size(),
+        "{\"board_id\":\"%s\",\"isa\":\"%s\",\"chip\":\"%s\",\"fw_version\":\"%s\",\"ota_state\":\"%s\","
+        "\"width\":%u,\"height\":%u,\"has_psram\":%s,\"has_rotary\":%s,\"pod_id\":%u}",
+        caps.board_id ? caps.board_id : "unknown",
+        caps.isa_name ? caps.isa_name : "unknown",
+        caps.chip_name ? caps.chip_name : "unknown",
+        OPEN_DIAL_VERSION_STRING,
+        (ota_state && ota_state[0]) ? ota_state : "valid",
+        caps.screen_width,
+        caps.screen_height,
+        caps.has_psram ? "true" : "false",
+        caps.has_rotary_encoder ? "true" : "false",
+        pod_id);
+    if (n < 0 || static_cast<size_t>(n) >= out_buf.size()) {
+        return 0;
+    }
+    return static_cast<size_t>(n);
+}
+
+size_t format_wifi_ota_json(const core::WifiOtaConfig& cfg, std::span<char> out_buf) {
+    if (out_buf.empty()) {
+        return 0;
+    }
+    const char* murl = cfg.manifest_url[0] ? cfg.manifest_url : OPEN_DIAL_DEFAULT_OTA_MANIFEST_URL;
+    const int n = std::snprintf(
+        out_buf.data(), out_buf.size(),
+        "{\"ssid\":\"%s\",\"has_password\":%s,\"manifest_url\":\"%s\"}",
+        cfg.ssid,
+        cfg.password[0] != '\0' ? "true" : "false",
+        murl);
+    if (n < 0 || static_cast<size_t>(n) >= out_buf.size()) {
+        return 0;
+    }
+    return static_cast<size_t>(n);
+}
+
+bool apply_wifi_ota_json(core::WifiOtaConfig& io_cfg, std::string_view json) {
+    if (json.find('{') == std::string_view::npos) {
+        return false;
+    }
+    core::WifiOtaConfig next = io_cfg;
+    bool touched = false;
+    char buf[192]{};
+    if (extract_json_str(json, "ssid", buf, sizeof(buf))) {
+        std::snprintf(next.ssid, sizeof(next.ssid), "%.*s", 32, buf);
+        touched = true;
+    }
+    if (extract_json_str(json, "password", buf, sizeof(buf))) {
+        if (buf[0] != '\0') {
+            std::snprintf(next.password, sizeof(next.password), "%.*s", 64, buf);
+        }
+        touched = true;
+    }
+    if (extract_json_str(json, "manifest_url", buf, sizeof(buf))) {
+        std::snprintf(next.manifest_url, sizeof(next.manifest_url), "%.*s", 191, buf);
+        touched = true;
+    }
+    if (!touched) {
+        return false;
+    }
+    io_cfg = next;
+    return true;
+}
+
+size_t format_ota_status_json(const core::OtaStatusSnapshot& st, std::span<char> out_buf) {
+    if (out_buf.empty()) {
+        return 0;
+    }
+    const int n = std::snprintf(
+        out_buf.data(), out_buf.size(),
+        "{\"status\":%u,\"progress\":%u,\"current\":\"%s\",\"remote\":\"%s\",\"message\":\"%s\"}",
+        static_cast<unsigned>(st.status),
+        static_cast<unsigned>(st.progress_pct),
+        st.current_version[0] ? st.current_version : OPEN_DIAL_VERSION_STRING,
+        st.remote_version,
+        st.message);
+    if (n < 0 || static_cast<size_t>(n) >= out_buf.size()) {
+        return 0;
+    }
+    return static_cast<size_t>(n);
+}
+
 } // namespace web
