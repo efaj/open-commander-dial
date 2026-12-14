@@ -1133,4 +1133,116 @@ void CommanderUi::handle_owner_settings_button(int hit, uint64_t now_ms) {
         settings_page_ = 1;
     }
 }
+
+void CommanderUi::handle_ota_or_diag_button(int hit, uint64_t now_ms) {
+    if (mode_ == ScreenMode::OtaUpdate) {
+        if (hit == 0) {
+            if (ota_status_.status == core::OtaCheckStatus::UpdateAvailable) {
+                req_ota_install_ = true;
+            } else {
+                req_ota_check_ = true;
+            }
+        } else if (hit == 1) {
+            set_screen_mode(ScreenMode::OwnerSettings, now_ms);
+        }
+        return;
+    }
+
+    core::DeviceOwnerConfig cfg = engine_->owner_config();
+    if (hit == 0 || hit == 1) {
+        const int32_t step = (hit == 0) ? -10 : 10;
+        cfg.hw.adc_trim_mv = static_cast<int16_t>(
+            std::clamp<int32_t>(static_cast<int32_t>(cfg.hw.adc_trim_mv) + step, -300, 300));
+        engine_->set_owner_config(cfg, now_ms, true);
+        hal_->set_battery_trim_mv(cfg.hw.adc_trim_mv);
+    } else if (hit == 2) {
+        static constexpr hal::HapticEffect kEffects[3] = {
+            hal::HapticEffect::TickLight,
+            hal::HapticEffect::DetentCrisp,
+            hal::HapticEffect::AlertDouble
+        };
+        hal_->play_haptic(kEffects[diag_hap_idx_ % 3U]);
+        diag_hap_idx_ = static_cast<uint8_t>((diag_hap_idx_ + 1U) % 3U);
+    } else if (hit == 3) {
+        static constexpr uint8_t kBlLevels[3] = {15U, 50U, 100U};
+        diag_bl_idx_ = static_cast<uint8_t>((diag_bl_idx_ + 1U) % 3U);
+        set_backlight_if_changed(kBlLevels[diag_bl_idx_]);
+    } else if (hit == 4) {
+        set_backlight_if_changed(cfg.hw.dim.active_brightness_pct);
+        set_screen_mode(ScreenMode::OwnerSettings, now_ms);
+        settings_page_ = 1;
+    }
+}
+
+void CommanderUi::handle_subview_button_press(int32_t x, int32_t y, uint64_t now_ms) {
+    last_activity_ms_ = now_ms;
+    int hit = -1;
+    for (uint8_t i = 0; i < active_sub_btns_; ++i) {
+        if (point_in_obj(sub_btns_[i], x, y)) {
+            hit = i;
+            break;
+        }
+    }
+
+    if (hit < 0) {
+        if (!hal_->capabilities().has_rotary_encoder) {
+            if (mode_ == ScreenMode::CmdrDamage || mode_ == ScreenMode::Counters) {
+                const int16_t step = (x < cx_) ? -1 : 1;
+                apply_rotary_steps(step, now_ms);
+                return;
+            }
+        }
+        const float dx = static_cast<float>(x - cx_);
+        const float dy = static_cast<float>(y - cy_);
+        const float r_pct = (std::sqrt(dx * dx + dy * dy) * 200.0f) / static_cast<float>(dia_);
+        if (r_pct > 78.0f) {
+            set_screen_mode(ScreenMode::MainLife, now_ms);
+        }
+        return;
+    }
+
+    emit_haptic(hal::HapticEffect::TickLight);
+
+    switch (mode_) {
+        case ScreenMode::CmdrDamage:
+            if (hit == 0) apply_rotary_steps(-1, now_ms);
+            else if (hit == 1) apply_rotary_steps(1, now_ms);
+            else if (hit == 2) {
+                if (!engine_->seat_counters(editing_seat_).has_partner) {
+                    engine_->set_partner(editing_seat_, true, now_ms);
+                }
+                cmdr_partner_slot_ = !cmdr_partner_slot_;
+                sync_focus_hint();
+            } else if (hit == 3) {
+                engine_->toggle_auto_cmdr_life(editing_seat_, now_ms);
+            } else if (hit == 4) {
+                set_screen_mode(ScreenMode::MainLife, now_ms);
+            }
+            break;
+        case ScreenMode::Counters:
+            handle_counters_button(hit, now_ms);
+            break;
+        case ScreenMode::TurnDice:
+        case ScreenMode::NewGame:
+            handle_turn_or_newgame_button(hit, now_ms);
+            break;
+        case ScreenMode::PodQr:
+        case ScreenMode::DeckSelect:
+            handle_pod_or_deck_button(hit, now_ms);
+            break;
+        case ScreenMode::OwnerSettings:
+            handle_owner_settings_button(hit, now_ms);
+            break;
+        case ScreenMode::OtaUpdate:
+        case ScreenMode::Diagnostics:
+            handle_ota_or_diag_button(hit, now_ms);
+            break;
+        case ScreenMode::ResumeMatch:
+            if (hit == 0) trigger_resume_accept(now_ms);
+            else if (hit == 1) trigger_resume_new_game(now_ms);
+            break;
+        default:
+            break;
+    }
+}
 } // namespace ui
