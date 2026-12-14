@@ -2107,4 +2107,90 @@ void CommanderUi::refresh_counters_subview() {
     set_sub_button(10, px_from_pct(dia_, 19.8f), px_from_pct(dia_, 19.5f), p1_bw, bh,
                    LV_SYMBOL_OK " OK", 0x1D4ED8U, 0x60A5FAU);
 }
+
+void CommanderUi::refresh_turn_or_newgame_subview(uint64_t now_ms) {
+    const int32_t bh = std::max<int32_t>(20, px_from_pct(dia_, 8.5f));
+    char tbuf[48]{}, vbuf[48]{};
+
+    if (mode_ == ScreenMode::TurnDice) {
+        const uint16_t sec = engine_->live_turn_elapsed_sec(now_ms);
+        char sname[16]{};
+        format_seat_short(engine_->turn().active_seat, sname, sizeof(sname));
+        std::snprintf(tbuf, sizeof(tbuf), "TURN %s%s", sname, engine_->turn().is_paused ? " (PAUSED)" : "");
+        std::snprintf(vbuf, sizeof(vbuf), "%02u:%02u", sec / 60U, sec % 60U);
+        set_label_if_changed(sub_title_, tbuf);
+        set_label_if_changed(sub_value_, vbuf);
+        set_hidden(sub_value_, false);
+
+        set_sub_button(0, -px_from_pct(dia_, 13.8f), -px_from_pct(dia_, 6.5f), px_from_pct(dia_, 25.5f), bh,
+                       "PASS " LV_SYMBOL_NEXT, 0x15803DU, 0x4ADE80U);
+        set_sub_button(1, px_from_pct(dia_, 13.8f), -px_from_pct(dia_, 6.5f), px_from_pct(dia_, 26.5f), bh,
+                       engine_->turn().is_paused ? (LV_SYMBOL_PLAY " PLAY") : (LV_SYMBOL_PAUSE " PAUSE"),
+                       kSurfaceHiColor, 0x475569U);
+
+        set_sub_button(2, -px_from_pct(dia_, 23.8f), px_from_pct(dia_, 4.0f), px_from_pct(dia_, 14.5f), bh, "1ST", kSurfaceHiColor, 0x475569U);
+        set_sub_button(3, -px_from_pct(dia_, 8.2f), px_from_pct(dia_, 4.0f), px_from_pct(dia_, 14.5f), bh, "D20", kSurfaceHiColor, 0x475569U);
+        set_sub_button(4, px_from_pct(dia_, 7.5f), px_from_pct(dia_, 4.0f), px_from_pct(dia_, 14.5f), bh, "D6", kSurfaceHiColor, 0x475569U);
+        set_sub_button(5, px_from_pct(dia_, 24.0f), px_from_pct(dia_, 4.0f), px_from_pct(dia_, 16.5f), bh, "COIN", kSurfaceHiColor, 0x475569U);
+
+        const bool ed_ko = engine_->is_seat_ko(editing_seat_);
+        char es_tag[8]{}, ko_lbl[16]{};
+        format_seat_tag(editing_seat_, es_tag, sizeof(es_tag));
+        std::snprintf(ko_lbl, sizeof(ko_lbl), "%s %s", ed_ko ? "REV" : "KO", es_tag);
+        set_sub_button(9, -px_from_pct(dia_, 12.5f), px_from_pct(dia_, 14.5f), px_from_pct(dia_, 22.0f), bh,
+                       ko_lbl, ed_ko ? 0x15803DU : 0x7F1D1DU, ed_ko ? 0x4ADE80U : kDangerColor);
+        set_sub_button(8, px_from_pct(dia_, 13.5f), px_from_pct(dia_, 14.5f), px_from_pct(dia_, 20.0f), bh,
+                       "NEW", 0x0369A1U, 0x38BDF8U);
+
+        const char* rst_txt = "RESET";
+        uint32_t rst_bg = 0x7F1D1DU;
+        uint32_t rst_br = 0xEF4444U;
+        if (holding_reset_) {
+            rst_txt = "HOLD...";
+            rst_bg = 0xB91C1CU;
+            rst_br = kGoldColor;
+        } else if (now_ms < reset_hint_until_ms_) {
+            rst_txt = "HOLD 1.5S";
+            rst_bg = 0x991B1BU;
+            rst_br = kGoldColor;
+        }
+        set_sub_button(6, -px_from_pct(dia_, 13.5f), px_from_pct(dia_, 25.0f), px_from_pct(dia_, 21.0f), bh,
+                       rst_txt, rst_bg, rst_br);
+        set_sub_button(7, px_from_pct(dia_, 13.5f), px_from_pct(dia_, 25.0f), px_from_pct(dia_, 21.0f), bh,
+                       LV_SYMBOL_OK " OK", 0x1D4ED8U, 0x60A5FAU);
+        return;
+    }
+
+    std::snprintf(tbuf, sizeof(tbuf), "NEW GAME");
+    std::snprintf(vbuf, sizeof(vbuf), "%uP / %d", new_game_seats_, new_game_life_);
+    set_label_if_changed(sub_title_, tbuf);
+    set_label_if_changed(sub_value_, vbuf);
+    set_hidden(sub_value_, false);
+
+    char plbl[16]{};
+    std::snprintf(plbl, sizeof(plbl), "%u PLAYERS", new_game_seats_);
+    set_sub_button(0, -px_from_pct(dia_, 23.0f), -px_from_pct(dia_, 3.5f), px_from_pct(dia_, 12.5f), bh,
+                   "-", kSurfaceHiColor, 0x475569U);
+    set_sub_button(1, 0, -px_from_pct(dia_, 3.5f), px_from_pct(dia_, 29.0f), bh,
+                   plbl, kSurfaceHiColor, 0x38BDF8U);
+    set_sub_button(2, px_from_pct(dia_, 23.0f), -px_from_pct(dia_, 3.5f), px_from_pct(dia_, 12.5f), bh,
+                   "+", kSurfaceHiColor, 0x475569U);
+
+    static constexpr int16_t kLifeOpts[4] = {20, 25, 30, 40};
+    static constexpr float kLifeX[4] = {-22.5f, -7.5f, 7.5f, 22.5f};
+    for (uint8_t i = 0; i < 4U; ++i) {
+        char lbuf[8]{};
+        std::snprintf(lbuf, sizeof(lbuf), "%d", kLifeOpts[i]);
+        const bool sel = (new_game_life_ == kLifeOpts[i]);
+        set_sub_button(static_cast<uint8_t>(3U + i), px_from_pct(dia_, kLifeX[i]), px_from_pct(dia_, 8.5f),
+                       px_from_pct(dia_, 13.5f), bh, lbuf,
+                       sel ? 0x15803DU : kSurfaceHiColor, sel ? 0x4ADE80U : 0x475569U);
+    }
+
+    const int32_t ng_bw = px_from_pct(dia_, 25.0f);
+    set_sub_button(7, -px_from_pct(dia_, 14.0f), px_from_pct(dia_, 21.0f), ng_bw, bh,
+                   LV_SYMBOL_OK " START", 0x15803DU, 0x4ADE80U);
+    set_sub_button(8, px_from_pct(dia_, 14.0f), px_from_pct(dia_, 21.0f), ng_bw, bh,
+                   "BACK", kSurfaceHiColor, 0x64748BU);
+}
 } // namespace ui
