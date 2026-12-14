@@ -778,6 +778,116 @@ function renderOwner(){
   pane.append(idBox,dBox,hBox,act,wBox,dgBox);
 }
 
+function render(){
+  if(!st)return;
+  const s=st.seats[mySeat];
+  const now=performance.now();
+  const aa=$('alertArea');aa.replaceChildren();
+  const addAlert=(bg,br,txt,btns)=>{
+    const r=ce('div','row wrap jb alrt');r.style.background=bg;r.style.borderColor=br;
+    const b=ce('b','',txt);b.style.fontSize='12px';const brw=ce('div','row');btns.forEach(x=>brw.appendChild(x));r.append(b,brw);aa.appendChild(r);
+  };
+  if(st.proto_mismatch&&st.proto_mismatch.active){
+    addAlert('#451a03','#f59e0b',`Firmware Mismatch (remote wire v${st.proto_mismatch.remote_ver})`,[mb('pill sm pri','Update Dial',openOwnerSetup),mb('pill sm','Dismiss',()=>send({op:'dismiss_mismatch'}))]);
+  }
+  if(st.resume_pending){
+    addAlert('#172554','#38bdf8','Resume Saved Match?',[mb('pill sm pri','Resume',()=>send({op:'resume',accept:true})),mb('pill sm red','New Game',()=>send({op:'resume',accept:false}))]);
+  }
+  if(st.victory_active){
+    addAlert('#451a03','#fbbf24',`\ud83c\udfc6 ${st.victory_winner>=0?pName(st.victory_winner)+' Wins!':'Draw Match!'}`,[mb('pill sm','Dismiss',()=>send({op:'dismiss_victory'}))]);
+  }
+  aa.classList.toggle('hide',aa.childElementCount===0);
+
+  $('turnLbl').textContent=`Turn · ${pName(st.turn.seat)}`;
+  $('clkLbl').textContent=fmtClk(liveClk())+(st.turn.paused?' (Paused)':'');
+  $('pauseTxt').textContent=st.turn.paused?'Resume':'Pause';
+  $('pauseIc').setAttribute('href',st.turn.paused?'#i-play':'#i-pause');
+  $('hubBox').style.borderColor=s.ko?'#475569':sCol(mySeat);
+  $('hubBox').style.opacity=s.ko?'0.72':'1';
+  $('seatTitle').textContent=pName(mySeat)+(s.ko?' (KO)':'');
+  $('koPrompt').classList.toggle('hide',(((st.lethal_mask||0)&(1<<mySeat))===0)||s.ko);
+  const hd=$('hubDeck');hd.replaceChildren();
+  if(s.deck){
+    hd.appendChild(ce('span','chip',s.deck));
+    if(s.mana)hd.appendChild(mkMana(s.mana,null));
+  }
+  $('lifeVal').textContent=s.life;
+  $('deltaVal').textContent=(dPrev!==0&&(now-dAt)<=4000)?((dPrev>0?'+':'')+dPrev):'';
+  $('deltaVal').style.color=dPrev>0?'#22c55e':'#ef4444';
+
+  const fl=$('seatFlags');
+  fl.replaceChildren();
+  const addChip=(ic,lbl,gold)=>{
+    const c=ce('span','chip'+(gold?' gold':''));
+    if(ic)c.appendChild(mkSvg(ic,gold?'#fbbf24':null));
+    c.appendChild(ce('span','',lbl));fl.appendChild(c);
+  };
+  if(s.ko)fl.appendChild(mb('pill sm gold','Revive Seat',()=>send({op:'ko',seat:mySeat,ko:false,scoop:false})));
+  if(st.monarch===mySeat)addChip('i-monarch','Monarch',true);
+  if(st.init===mySeat)addChip('i-init','Initiative',true);
+  if(s.bles)addChip('i-bles',"City's Blessing",false);
+  if(s.poison>0)addChip('i-poison',`Poison ${s.poison}`,false);
+  if(s.energy>0)addChip('i-energy',`Energy ${s.energy}`,false);
+  if(s.exp>0)addChip('i-exp',`Experience ${s.exp}`,false);
+  if(s.tax>0)addChip('i-tax',`Commander Tax +${s.tax*2}`,false);
+  if(s.tax_p>0)addChip('i-tax',`Partner Tax +${s.tax_p*2}`,false);
+  if(s.rad>0)addChip('i-rad',`Radiation ${s.rad}`,false);
+  if(s.ring>0)addChip('i-ring',`The Ring ${s.ring}/4`,false);
+  if(s.spd>0)addChip('i-speed',s.spd===4?'Max Speed':`Speed ${s.spd}/4`,false);
+
+  const pod=$('podSeats');
+  pod.replaceChildren();
+  const sTpl=$('tplSeatCard').content;
+  st.seats.forEach((x,i)=>{
+    const card=sTpl.cloneNode(true),root=card.querySelector('.scard');
+    if(st.turn.seat===i)root.classList.add('act');
+    if(mySeat===i)root.classList.add('sel');
+    if(x.ko)root.style.opacity='0.58';
+    root.style.borderLeft=`5px solid ${x.ko?'#475569':sCol(i)}`;
+    root.onclick=()=>{mySeat=i;gAnchor=null;dPrev=0;render();};
+    card.querySelector('.sn').textContent=pName(i);
+    const own=card.querySelector('.sown');
+    if(st.monarch===i)own.appendChild(mkSvg('i-monarch','#fbbf24'));
+    if(st.init===i)own.appendChild(mkSvg('i-init','#f59e0b'));
+    own.appendChild(mb('pill sm'+(x.ko?' gold':''),x.ko?'Revive':'Mark KO',ev=>{ev.stopPropagation();send({op:'ko',seat:i,ko:!x.ko,scoop:!x.ko});}));
+    if(x.owner===0){
+      own.appendChild(mb('pill sm','Edit',ev=>{ev.stopPropagation();editGuest=i;guestDraft={name:x.name||'',tag:x.tag||'',color:x.color!==undefined?x.color:255,deck:x.deck||'',mana:x.mana||0};renderGuestBox();}));
+    }
+    const tags=card.querySelector('.stags');
+    const bits=[];
+    if(x.ko)bits.push('KO');
+    if(x.deck)bits.push(x.deck);
+    if(x.owner>0)bits.push(st.host_seat===i?'Host':'Dial');
+    else if(x.guest)bits.push('Guest');
+    if(st.turn.seat===i)bits.push('Active Turn');
+    if(x.poison>0)bits.push(`Poison ${x.poison}`);
+    if(x.energy>0)bits.push(`Energy ${x.energy}`);
+    if(x.tax>0)bits.push(`Tax +${x.tax*2}`);
+    if(x.spd===4)bits.push('Max Speed');
+    tags.textContent=bits.join(' · ')||'Ready';
+    card.querySelector('.slife').textContent=x.ko?'KO':x.life;
+    pod.appendChild(card);
+  });
+  const pbar=$('podBar');pbar.replaceChildren();
+  if(ownerCfg&&Array.isArray(ownerCfg.decks)&&ownerCfg.decks.some(d=>d.used)){
+    const sel=ce('select','inp');sel.style.width='auto';
+    const none=ce('option','','Host Deck: Standard');none.value='-1';
+    if((st.active_deck??-1)===-1)none.selected=true;
+    sel.appendChild(none);
+    ownerCfg.decks.forEach((dk,idx)=>{
+      if(!dk.used)return;
+      const o=ce('option','',`Host: ${dk.name||('Deck '+(idx+1))}`);o.value=String(idx);
+      if(st.active_deck===idx)o.selected=true;
+      sel.appendChild(o);
+    });
+    sel.onchange=ev=>{const v=Number(ev.target.value);if(ownerCfg)ownerCfg.active_deck=v;send({op:'load_deck',slot:v});};
+    pbar.appendChild(sel);
+  }
+  const ds=mb('pill sm','',openOwnerSetup);ds.append(mkSvg('i-gear'),ce('span','','Device Setup'));
+  pbar.append(mb('pill sm','Reset Guests',()=>send({op:'reset_guests'})),ds);
+  renderGuestBox();
+
+}
 </script>
 </body>
 </html>
