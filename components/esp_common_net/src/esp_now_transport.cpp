@@ -82,4 +82,114 @@ void sta_got_ip_handler(void* /*arg*/, esp_event_base_t base, int32_t id, void* 
 #endif
 
 } // namespace
+
+bool EspNowTransport::init(WifiModeKind mode, const char* ssid, const char* password, uint8_t softap_channel) {
+    if (g_rx_queue == nullptr) {
+        g_rx_queue = xQueueCreateStatic(kRxQueueDepth, sizeof(RxFrame), g_rx_queue_storage, &g_rx_queue_struct);
+    }
+    mode_ = mode;
+    channel_ = std::clamp<uint8_t>(softap_channel, 1, 13);
+
+#if defined(CONFIG_SOC_WIFI_SUPPORTED) && CONFIG_SOC_WIFI_SUPPORTED
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+
+    if (mode == WifiModeKind::OfflineSoftApCh6) {
+        ap_netif_ = esp_netif_create_default_wifi_ap();
+        sta_netif_ = esp_netif_create_default_wifi_sta();
+    } else {
+        sta_netif_ = esp_netif_create_default_wifi_sta();
+        g_ip_ctx.self = this;
+        g_ip_ctx.local_ip = local_ip_;
+        g_ip_ctx.local_ip_len = sizeof(local_ip_);
+        g_ip_ctx.ip_changed = &ip_changed_;
+        g_ip_ctx.channel = &channel_;
+        g_ip_ctx.channel_locked = &channel_locked_;
+        ESP_ERROR_CHECK(esp_event_handler_instance_register(
+            IP_EVENT, IP_EVENT_STA_GOT_IP, &sta_got_ip_handler, nullptr, nullptr));
+    }
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+
+    if (mode == WifiModeKind::OfflineSoftApCh6) {
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+        wifi_config_t ap_cfg{};
+        std::snprintf(reinterpret_cast<char*>(ap_cfg.ap.ssid), sizeof(ap_cfg.ap.ssid),
+                      "%s", (ssid && ssid[0]) ? ssid : "CommanderPod");
+        ap_cfg.ap.ssid_len = static_cast<uint8_t>(std::strlen(reinterpret_cast<const char*>(ap_cfg.ap.ssid)));
+        ap_cfg.ap.channel = channel_;
+        ap_cfg.ap.max_connection = 8;
+        ap_cfg.ap.authmode = (password && std::strlen(password) >= 8) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+        if (ap_cfg.ap.authmode != WIFI_AUTH_OPEN) {
+            std::snprintf(reinterpret_cast<char*>(ap_cfg.ap.password), sizeof(ap_cfg.ap.password), "%s", password);
+        }
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
+        ESP_ERROR_CHECK(esp_wifi_start());
+        ESP_ERROR_CHECK(esp_wifi_set_channel(channel_, WIFI_SECOND_CHAN_NONE));
+        channel_locked_ = true;
+
+        if (ap_netif_ != nullptr) {
+            esp_netif_ip_info_t info{};
+            if (esp_netif_get_ip_info(static_cast<esp_netif_t*>(ap_netif_), &info) == ESP_OK &&
+                info.ip.addr != 0) {
+                std::snprintf(local_ip_, sizeof(local_ip_), IPSTR, IP2STR(&info.ip));
+            } else {
+                std::snprintf(local_ip_, sizeof(local_ip_), "192.168.4.1");
+            }
+            ip_changed_.store(true, std::memory_order_release);
+        }
+    } else {
+        std::snprintf(local_ip_, sizeof(local_ip_), "0.0.0.0");
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+        ESP_ERROR_CHECK(esp_wifi_start());
+        if (ssid && ssid[0]) {
+            wifi_config_t sta_cfg{};
+            std::snprintf(reinterpret_cast<char*>(sta_cfg.sta.ssid), sizeof(sta_cfg.sta.ssid), "%s", ssid);
+            if (password) {
+                std::snprintf(reinterpret_cast<char*>(sta_cfg.sta.password), sizeof(sta_cfg.sta.password), "%s", password);
+            }
+            ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_cfg));
+            (void)esp_wifi_connect();
+        }
+        ESP_ERROR_CHECK(esp_wifi_set_channel(channel_, WIFI_SECOND_CHAN_NONE));
+        channel_locked_ = false;
+    }
+
+    ESP_ERROR_CHECK(esp_now_init());
+    ESP_ERROR_CHECK(esp_now_register_recv_cb(esp_now_recv_isr_cb));
+
+    esp_now_peer_info_t bcast_peer{};
+    std::memcpy(bcast_peer.peer_addr, kBroadcastMac, 6);
+    bcast_peer.channel = 0; // Follow current radio channel
+    bcast_peer.encrypt = false;
+    (void)esp_now_add_peer(&bcast_peer);
+
+    initialized_ = true;
+    ESP_LOGI(kTag, "ESP-NOW initialized on ch=%u (ip=%s)", channel_, local_ip_);
+    return true;
+#else
+    (void)ssid;
+    (void)password;
+    ESP_LOGW(kTag, "SOC_WIFI_SUPPORTED disabled on this target; ESP-NOW running in offline queue stub");
+    initialized_ = true;
+    return true;
+#endif
+}
+
+bool EspNowTransport::hop_channel(uint8_t channel) {
+    channel_ = std::clamp<uint8_t>(channel, 1, 13);
+#if defined(CONFIG_SOC_WIFI_SUPPORTED) && CONFIG_SOC_WIFI_SUPPORTED
+    if (!initialized_) return false;
+    return esp_wifi_set_channel(channel_, WIFI_SECOND_CHAN_NONE) == ESP_OK;
+#else
+    return initialized_;
+#endif
+}
+
+bool EspNowTransport::lock_channel(uint8_t channel) {
+    channel_locked_ = true;
+    return hop_channel(channel);
+}
 } // namespace esp_net
