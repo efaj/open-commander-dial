@@ -156,17 +156,17 @@ jobs:
             --web-flasher-dir web_flasher \
             --out-dir _site
           python3 -c '
-import pathlib, sys
-bad = ("owner/open-commander-dial", "owner.github.io", "<owner>")
-targets = [pathlib.Path("_site/ota/manifest.json")] + sorted(pathlib.Path("dist").glob("open-dial-*-ota.bin"))
-for p in targets:
-    data = p.read_bytes()
-    for pat in bad:
-        if pat.encode("ascii") in data:
-            print(f"ERROR: Found unreplaced placeholder {pat!r} in {p}", file=sys.stderr)
-            sys.exit(1)
-print("Verified OTA binaries & manifest contain no placeholder repo strings.")
-'
+          import pathlib, sys
+          bad = ("owner/open-commander-dial", "owner.github.io", "<owner>")
+          targets = [pathlib.Path("_site/ota/manifest.json")] + sorted(pathlib.Path("dist").glob("open-dial-*-ota.bin"))
+          for p in targets:
+              data = p.read_bytes()
+              for pat in bad:
+                  if pat.encode("ascii") in data:
+                      print(f"ERROR: Found unreplaced placeholder {pat!r} in {p}", file=sys.stderr)
+                      sys.exit(1)
+          print("Verified OTA binaries & manifest contain no placeholder repo strings.")
+          '
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
