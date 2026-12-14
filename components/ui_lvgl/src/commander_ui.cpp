@@ -901,4 +901,127 @@ void CommanderUi::handle_counters_button(int hit, uint64_t now_ms) {
     }
     sync_focus_hint();
 }
+
+void CommanderUi::handle_turn_or_newgame_button(int hit, uint64_t now_ms) {
+    if (mode_ == ScreenMode::TurnDice) {
+        if (hit == 0) {
+            engine_->pass_turn(now_ms);
+        } else if (hit == 1) {
+            engine_->toggle_pause_clock(now_ms);
+        } else if (hit == 2) {
+            engine_->pick_random_first_player(static_cast<uint32_t>(now_ms ^ 0x5A5A5A5AULL),
+                                              now_ms, engine_->home_seat());
+        } else if (hit == 3) {
+            engine_->trigger_rng(engine_->home_seat(), core::RngKind::D20,
+                                 static_cast<uint32_t>(now_ms ^ 0x20202020ULL), now_ms);
+        } else if (hit == 4) {
+            engine_->trigger_rng(engine_->home_seat(), core::RngKind::D6,
+                                 static_cast<uint32_t>(now_ms ^ 0x06060606ULL), now_ms);
+        } else if (hit == 5) {
+            engine_->trigger_rng(engine_->home_seat(), core::RngKind::Coin,
+                                 static_cast<uint32_t>(now_ms ^ 0xC01DC01DULL), now_ms);
+        } else if (hit == 6) {
+            // Short tap rejected: requires 1.5s continuous hold
+            reset_hint_until_ms_ = now_ms + kResetHoldMs;
+        } else if (hit == 7) {
+            set_screen_mode(ScreenMode::MainLife, now_ms);
+        } else if (hit == 8) {
+            set_screen_mode(ScreenMode::NewGame, now_ms);
+        } else if (hit == 9) {
+            const bool was_ko = engine_->is_seat_ko(editing_seat_);
+            engine_->set_seat_ko(editing_seat_, !was_ko, !was_ko, now_ms);
+            emit_haptic(hal::HapticEffect::AlertDouble);
+        }
+        return;
+    }
+
+    if (hit == 0) {
+        new_game_seats_ = static_cast<uint8_t>(std::clamp<int>(
+            static_cast<int>(new_game_seats_) - 1, core::kMinSeats, core::kMaxSeats));
+    } else if (hit == 1) {
+        new_game_seats_ = (new_game_seats_ >= core::kMaxSeats)
+                              ? core::kMinSeats
+                              : static_cast<uint8_t>(new_game_seats_ + 1U);
+    } else if (hit == 2) {
+        new_game_seats_ = static_cast<uint8_t>(std::clamp<int>(
+            static_cast<int>(new_game_seats_) + 1, core::kMinSeats, core::kMaxSeats));
+    } else if (hit == 3) {
+        new_game_life_ = 20;
+    } else if (hit == 4) {
+        new_game_life_ = 25;
+    } else if (hit == 5) {
+        new_game_life_ = 30;
+    } else if (hit == 6) {
+        new_game_life_ = 40;
+    } else if (hit == 7) {
+        engine_->reset_new_game(new_game_seats_, new_game_life_, now_ms);
+        emit_haptic(hal::HapticEffect::AlertDouble);
+        set_screen_mode(ScreenMode::MainLife, now_ms);
+    } else if (hit == 8) {
+        set_screen_mode(ScreenMode::TurnDice, now_ms);
+    }
+}
+
+void CommanderUi::handle_pod_or_deck_button(int hit, uint64_t now_ms) {
+    if (mode_ == ScreenMode::DeckSelect) {
+        if (hit == 0) {
+            deck_cursor_ = step_deck_cursor(engine_->owner_config(), deck_cursor_, -1);
+        } else if (hit == 1) {
+            deck_cursor_ = step_deck_cursor(engine_->owner_config(), deck_cursor_, 1);
+        } else if (hit == 2) {
+            (void)engine_->select_active_deck(deck_cursor_, now_ms, true);
+            emit_haptic(hal::HapticEffect::CommitBump);
+            set_screen_mode(ScreenMode::MainLife, now_ms);
+        } else if (hit == 3) {
+            set_screen_mode(ScreenMode::PodQr, now_ms);
+        }
+        return;
+    }
+
+    if (editing_pin_) {
+        if (hit == 0) {
+            pin_digit_cursor_ = static_cast<uint8_t>((pin_digit_cursor_ + 3U) % 4U);
+        } else if (hit == 1) {
+            apply_rotary_steps(-1, now_ms);
+        } else if (hit == 2) {
+            apply_rotary_steps(1, now_ms);
+        } else if (hit == 3) {
+            pin_digit_cursor_ = static_cast<uint8_t>((pin_digit_cursor_ + 1U) % 4U);
+        } else if (hit == 4) {
+            draft_pin_ = engine_->find_available_pod_id(
+                static_cast<uint32_t>(now_ms ^ 0xF1AD0001ULL), now_ms);
+            emit_haptic(hal::HapticEffect::CommitBump);
+        } else if (hit == 5) {
+            draft_pin_ = 0;
+            engine_->set_pod_id(0, now_ms);
+            if (nvs_ != nullptr) {
+                nvs_->save_pod_pin(0);
+            }
+            editing_pin_ = false;
+        } else if (hit == 6) {
+            engine_->set_pod_id(draft_pin_, now_ms);
+            if (nvs_ != nullptr) {
+                nvs_->save_pod_pin(draft_pin_);
+            }
+            editing_pin_ = false;
+            emit_haptic(hal::HapticEffect::CommitBump);
+        } else if (hit == 7) {
+            draft_pin_ = engine_->pod_id();
+            editing_pin_ = false;
+        }
+        return;
+    }
+
+    if (hit == 0) {
+        editing_pin_ = true;
+        pin_digit_cursor_ = 0;
+        draft_pin_ = engine_->pod_id();
+    } else if (hit == 1) {
+        set_screen_mode(ScreenMode::DeckSelect, now_ms);
+    } else if (hit == 2) {
+        set_screen_mode(ScreenMode::OwnerSettings, now_ms);
+    } else if (hit == 3) {
+        set_screen_mode(ScreenMode::MainLife, now_ms);
+    }
+}
 } // namespace ui
