@@ -2661,4 +2661,137 @@ void CommanderUi::refresh_rng_overlay(uint64_t now_ms) {
     }
     set_hidden(rng_again_btn_, !rng_settled_);
 }
+
+void CommanderUi::update_qr_payload() {
+    if (qr_obj_ == nullptr || engine_ == nullptr) {
+        return;
+    }
+    const uint16_t pin = editing_pin_ ? draft_pin_ : engine_->pod_id();
+    const char* frag = phone_setup_mode_ ? "#owner" : "";
+    char url_buf[112];
+    if (pin != 0) {
+        std::snprintf(url_buf, sizeof(url_buf), "%s?pin=%04u%s", join_url_, pin, frag);
+    } else {
+        std::snprintf(url_buf, sizeof(url_buf), "%s%s", join_url_, frag);
+    }
+    if (std::strcmp(url_buf, qr_rendered_url_) != 0) {
+        lv_qrcode_update(qr_obj_, url_buf, static_cast<uint32_t>(std::strlen(url_buf)));
+        std::snprintf(qr_rendered_url_, sizeof(qr_rendered_url_), "%s", url_buf);
+    }
+}
+
+bool CommanderUi::is_proxy_edit_active() const {
+    return engine_ != nullptr &&
+           editing_seat_ != engine_->home_seat() &&
+           proxy_ring_ != nullptr &&
+           !lv_obj_has_flag(proxy_ring_, LV_OBJ_FLAG_HIDDEN);
+}
+
+bool CommanderUi::is_delta_badge_visible() const {
+    return delta_lbl_ != nullptr && !lv_obj_has_flag(delta_lbl_, LV_OBJ_FLAG_HIDDEN);
+}
+
+bool CommanderUi::is_dock_visible() const {
+    return dock_pills_[0] != nullptr && !lv_obj_has_flag(dock_pills_[0], LV_OBJ_FLAG_HIDDEN);
+}
+
+std::string_view CommanderUi::delta_badge_text() const {
+    if (delta_lbl_ == nullptr) return {};
+    const char* txt = lv_label_get_text(delta_lbl_);
+    return txt ? std::string_view(txt) : std::string_view{};
+}
+
+std::string_view CommanderUi::life_label_text() const {
+    if (life_lbl_ == nullptr) return {};
+    const char* txt = lv_label_get_text(life_lbl_);
+    return txt ? std::string_view(txt) : std::string_view{};
+}
+
+std::string_view CommanderUi::header_label_text() const {
+    if (header_lbl_ == nullptr) return {};
+    const char* txt = lv_label_get_text(header_lbl_);
+    return txt ? std::string_view(txt) : std::string_view{};
+}
+
+std::string_view CommanderUi::sub_title_text() const {
+    if (sub_title_ == nullptr) return {};
+    const char* txt = lv_label_get_text(sub_title_);
+    return txt ? std::string_view(txt) : std::string_view{};
+}
+
+std::string_view CommanderUi::sub_value_text() const {
+    if (sub_value_ == nullptr) return {};
+    const char* txt = lv_label_get_text(sub_value_);
+    return txt ? std::string_view(txt) : std::string_view{};
+}
+
+std::string_view CommanderUi::rng_overlay_title_text() const {
+    if (rng_title_lbl_ == nullptr) return {};
+    const char* txt = lv_label_get_text(rng_title_lbl_);
+    return txt ? std::string_view(txt) : std::string_view{};
+}
+
+bool CommanderUi::sub_button_center(uint8_t idx, int32_t& out_x, int32_t& out_y) const {
+    if (idx >= active_sub_btns_ || sub_btns_[idx] == nullptr ||
+        lv_obj_has_flag(sub_btns_[idx], LV_OBJ_FLAG_HIDDEN)) {
+        return false;
+    }
+    lv_area_t a{};
+    lv_obj_get_coords(sub_btns_[idx], &a);
+    out_x = (a.x1 + a.x2) / 2;
+    out_y = (a.y1 + a.y2) / 2;
+    return true;
+}
+
+bool CommanderUi::is_lethal_prompt_visible() const {
+    return ko_banner_ != nullptr && !lv_obj_has_flag(ko_banner_, LV_OBJ_FLAG_HIDDEN);
+}
+
+bool CommanderUi::is_victory_overlay_active() const {
+    return victory_overlay_ != nullptr && !lv_obj_has_flag(victory_overlay_, LV_OBJ_FLAG_HIDDEN);
+}
+
+bool CommanderUi::is_resume_prompt_active() const {
+    return mode_ == ScreenMode::ResumeMatch;
+}
+
+bool CommanderUi::is_protocol_mismatch_visible() const {
+    return alert_pill_ != nullptr && !lv_obj_has_flag(alert_pill_, LV_OBJ_FLAG_HIDDEN) && alert_is_mismatch_;
+}
+
+bool CommanderUi::is_low_battery_badge_visible() const {
+    return alert_pill_ != nullptr && !lv_obj_has_flag(alert_pill_, LV_OBJ_FLAG_HIDDEN) && !alert_is_mismatch_;
+}
+
+void CommanderUi::trigger_lethal_confirm(uint64_t now_ms) {
+    if (engine_ != nullptr) {
+        engine_->set_seat_ko(editing_seat_, true, false, now_ms);
+        emit_haptic(hal::HapticEffect::AlertDouble);
+        refresh_ui(now_ms);
+    }
+}
+
+void CommanderUi::trigger_lethal_still_alive(uint64_t now_ms) {
+    if (engine_ != nullptr) {
+        engine_->dismiss_lethal_prompt(editing_seat_);
+        emit_haptic(hal::HapticEffect::TickLight);
+        refresh_ui(now_ms);
+    }
+}
+
+void CommanderUi::trigger_resume_accept(uint64_t now_ms) {
+    if (engine_ != nullptr) {
+        engine_->submit_resume_decision(true);
+        emit_haptic(hal::HapticEffect::CommitBump);
+        refresh_ui(now_ms);
+    }
+}
+
+void CommanderUi::trigger_resume_new_game(uint64_t now_ms) {
+    if (engine_ != nullptr) {
+        engine_->submit_resume_decision(false);
+        emit_haptic(hal::HapticEffect::TickLight);
+        refresh_ui(now_ms);
+    }
+}
 } // namespace ui
