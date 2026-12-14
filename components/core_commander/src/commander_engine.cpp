@@ -1920,4 +1920,110 @@ void CommanderEngine::project_owner_to_seat(uint64_t now_ms, bool apply_deck_cou
     recompute_effective_colors();
     dirty_profile_mask_ |= static_cast<uint8_t>(1U << home_seat_);
 }
+
+bool CommanderEngine::load_owner_from_nvs(uint64_t now_ms) {
+    if (nvs_ == nullptr) {
+        project_owner_to_seat(now_ms, false);
+        return false;
+    }
+    uint8_t blob[kOwnerConfigBlobSize]{};
+    size_t out_len = 0;
+    if (!nvs_->load_owner_blob(blob, out_len)) {
+        project_owner_to_seat(now_ms, false);
+        return false;
+    }
+    DeviceOwnerConfig decoded{};
+    if (!decode_owner_config_blob({blob, out_len}, decoded)) {
+        project_owner_to_seat(now_ms, false);
+        return false;
+    }
+    owner_cfg_ = decoded;
+    project_owner_to_seat(now_ms, (is_host_ || game_epoch_ > 0));
+    return true;
+}
+
+bool CommanderEngine::save_owner_to_nvs() const {
+    if (nvs_ == nullptr) {
+        return false;
+    }
+    uint8_t blob[kOwnerConfigBlobSize]{};
+    const size_t n = encode_owner_config_blob(owner_cfg_, blob);
+    if (n == 0) {
+        return false;
+    }
+    return nvs_->save_owner_blob({blob, n});
+}
+
+void CommanderEngine::set_owner_config(const DeviceOwnerConfig& cfg, uint64_t now_ms, bool persist_nvs) {
+    const uint8_t prev_rev = owner_cfg_.profile_rev;
+    DeviceOwnerConfig clean = cfg;
+    sanitize_ascii_field(cfg.nickname, clean.nickname, 12, false);
+    sanitize_ascii_field(cfg.arc_tag, clean.arc_tag, 4, true);
+    if (clean.arc_tag[0] == '\0' && clean.nickname[0] != '\0') {
+        derive_arc_tag(clean.nickname, clean.arc_tag);
+    }
+    clean.preferred_color_id = (cfg.preferred_color_id < kMaxPaletteColors) ? cfg.preferred_color_id : kAutoColorId;
+    clean.hw.dim.active_brightness_pct = std::clamp<uint8_t>(cfg.hw.dim.active_brightness_pct, 40U, 100U);
+    clean.hw.dim.dim_brightness_pct = std::clamp<uint8_t>(cfg.hw.dim.dim_brightness_pct, 5U, 30U);
+    clean.hw.adc_trim_mv = std::clamp<int16_t>(cfg.hw.adc_trim_mv, -300, 300);
+    if (clean.active_deck_slot < -1 || clean.active_deck_slot >= static_cast<int8_t>(kMaxDeckPresets) ||
+        (clean.active_deck_slot >= 0 && !clean.decks[clean.active_deck_slot].used)) {
+        clean.active_deck_slot = -1;
+    }
+    for (auto& d : clean.decks) {
+        sanitize_ascii_field(d.deck_name, d.deck_name, 16, false);
+        d.mana_mask &= 0x3FU;
+    }
+    const uint8_t next_rev = (prev_rev >= 255U || prev_rev == 0U) ? 1U : static_cast<uint8_t>(prev_rev + 1U);
+    clean.profile_rev = next_rev;
+
+    owner_cfg_ = clean;
+    project_owner_to_seat(now_ms, true);
+    if (persist_nvs) {
+        (void)save_owner_to_nvs();
+    }
+}
+
+bool CommanderEngine::select_active_deck(int8_t slot, uint64_t now_ms, bool persist_nvs) {
+    if (slot < -1 || slot >= static_cast<int8_t>(kMaxDeckPresets)) {
+        return false;
+    }
+    if (slot >= 0 && !owner_cfg_.decks[slot].used) {
+        return false;
+    }
+    owner_cfg_.active_deck_slot = slot;
+    const uint8_t prev_rev = owner_cfg_.profile_rev;
+    owner_cfg_.profile_rev = (prev_rev >= 255U || prev_rev == 0U) ? 1U : static_cast<uint8_t>(prev_rev + 1U);
+    project_owner_to_seat(now_ms, true);
+    if (persist_nvs) {
+        (void)save_owner_to_nvs();
+    }
+    return true;
+}
+
+bool CommanderEngine::set_guest_seat_profile(uint8_t seat, const char* nickname, const char* arc_tag,
+                                             uint8_t color_id, const char* deck_name, uint8_t mana_mask,
+                                             uint64_t /*now_ms*/) {
+    if (seat >= kMaxSeats || seat_profiles_[seat].owner_node_id != 0) {
+        return false;
+    }
+    SeatProfile& sp = seat_profiles_[seat];
+    const uint8_t prev_rev = sp.profile_rev;
+    sp = SeatProfile{};
+    sp.owner_node_id = 0;
+    sp.is_ephemeral_guest = true;
+    sp.profile_rev = (prev_rev >= 255U || prev_rev == 0U) ? 1U : static_cast<uint8_t>(prev_rev + 1U);
+    sp.preferred_color_id = (color_id < kMaxPaletteColors) ? color_id : kAutoColorId;
+    sp.mana_mask = static_cast<uint8_t>(mana_mask & 0x3FU);
+    sanitize_ascii_field(nickname, sp.nickname, 12, false);
+    sanitize_ascii_field(arc_tag, sp.arc_tag, 4, true);
+    if (sp.arc_tag[0] == '\0' && sp.nickname[0] != '\0') {
+        derive_arc_tag(sp.nickname, sp.arc_tag);
+    }
+    sanitize_ascii_field(deck_name, sp.deck_name, 16, false);
+
+    recompute_effective_colors();
+    dirty_profile_mask_ |= static_cast<uint8_t>(1U << seat);
+    return true;
+}
 } // namespace core
