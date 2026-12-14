@@ -104,4 +104,109 @@ size_t encode_match_checkpoint_blob(uint16_t pod_id,
     write_le16(b + (kMatchCheckpointBlobSize - 2), crc);
     return kMatchCheckpointBlobSize;
 }
+
+bool decode_match_checkpoint_blob(std::span<const uint8_t> blob,
+                                  uint16_t expected_pod_id,
+                                  std::span<uint8_t> out_state_pkt,
+                                  size_t& out_state_len,
+                                  SeatProfile out_profiles[kMaxSeats]) {
+    out_state_len = 0;
+    if (blob.size() < kMatchCheckpointBlobSize || out_state_pkt.size() < kMatchCheckpointStateSize) {
+        return false;
+    }
+    const uint8_t* b = blob.data();
+    const uint16_t computed = calc_crc16_ccitt({b, kMatchCheckpointBlobSize - 2});
+    const uint16_t embedded = read_le16(b + (kMatchCheckpointBlobSize - 2));
+    if (computed != embedded) {
+        return false;
+    }
+    if (read_le32(b) != kCkptMagic || b[4] != kCkptSchemaVersion) {
+        return false;
+    }
+    const uint16_t pod_id = read_le16(b + 6);
+    if (pod_id != expected_pod_id) {
+        return false;
+    }
+    const uint16_t state_len = read_le16(b + 8);
+    if (state_len == 0 || state_len > kMatchCheckpointStateSize || state_len > out_state_pkt.size()) {
+        return false;
+    }
+
+    std::memcpy(out_state_pkt.data(), b + 12, state_len);
+    out_state_len = state_len;
+
+    if (out_profiles != nullptr) {
+        size_t pos = 12 + kMatchCheckpointStateSize;
+        for (uint8_t s = 0; s < kMaxSeats; ++s) {
+            SeatProfile& sp = out_profiles[s];
+            sp = SeatProfile{};
+            sp.owner_node_id = read_le32(b + pos); pos += 4;
+            sp.profile_rev = b[pos++];
+            const uint8_t flags = b[pos++];
+            sp.is_ephemeral_guest = (flags & 0x01U) != 0U;
+            sp.partner_enabled = (flags & 0x02U) != 0U;
+            sp.auto_cmdr_life = (flags & 0x04U) != 0U;
+            const uint8_t col = b[pos++];
+            sp.preferred_color_id = (col < kMaxPaletteColors) ? col : kAutoColorId;
+            sp.mana_mask = static_cast<uint8_t>(b[pos++] & 0x3FU);
+            const uint8_t fk = b[pos++];
+            sp.default_counter_focus = (fk <= static_cast<uint8_t>(FieldKind::DayNight))
+                                           ? static_cast<FieldKind>(fk)
+                                           : FieldKind::Poison;
+
+            char raw_nick[13]{};
+            char raw_tag[5]{};
+            char raw_deck[17]{};
+            std::memcpy(raw_nick, b + pos, 12); pos += 12;
+            std::memcpy(raw_tag, b + pos, 4); pos += 4;
+            std::memcpy(raw_deck, b + pos, 16); pos += 16;
+            sanitize_ascii_field(raw_nick, sp.nickname, 12, false);
+            sanitize_ascii_field(raw_tag, sp.arc_tag, 4, true);
+            if (sp.arc_tag[0] == '\0' && sp.nickname[0] != '\0') {
+                derive_arc_tag(sp.nickname, sp.arc_tag);
+            }
+            sanitize_ascii_field(raw_deck, sp.deck_name, 16, false);
+            ++pos; // reserved
+        }
+    }
+    return true;
+}
+
+bool is_checkpoint_non_trivial(const StateSnapshot& snap) {
+    if (snap.game_epoch == 0) {
+        return false;
+    }
+    if (snap.game_epoch > 1 ||
+        snap.monarch.seat != kNoSeat ||
+        snap.initiative.seat != kNoSeat ||
+        snap.turn.active_seat != 0 ||
+        snap.live_turn_elapsed_sec > 0 ||
+        snap.storm.count > 0 ||
+        snap.day_night.state != DayNight::None) {
+        return true;
+    }
+    const int16_t start_life = normalize_starting_life(snap.table_cfg.starting_life);
+    const uint8_t sc = std::clamp(snap.table_cfg.seat_count, kMinSeats, kMaxSeats);
+    if (sc != kDefaultSeats || start_life != kDefaultStartingLife) {
+        return true;
+    }
+    for (uint8_t s = 0; s < sc; ++s) {
+        if (snap.life[s].value != start_life) {
+            return true;
+        }
+        const auto& c = snap.counters[s];
+        if (c.poison > 0 || c.energy > 0 || c.rad > 0 || c.experience > 0 ||
+            c.tax_primary_steps > 0 || c.tax_partner_steps > 0 ||
+            c.ring_tier > 0 || c.speed > 0 || c.citys_blessing || c.is_ko) {
+            return true;
+        }
+        for (uint8_t src = 0; src < sc; ++src) {
+            if (snap.cmd_dmg[s][src].primary > 0 || snap.cmd_dmg[s][src].partner > 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace core
