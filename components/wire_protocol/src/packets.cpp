@@ -349,4 +349,99 @@ bool decode_hello(std::span<const uint8_t> pkt, core::HelloInfo& out_hello) {
     (void)r.read_u16();
     return r.ok() && r.position() == kHelloPacketSize;
 }
+
+size_t encode_seat_profile(const SeatProfileWireMsg& msg, std::span<uint8_t> out_buf) {
+    if (out_buf.size() < kSeatProfilePacketSize || msg.seat_index >= core::kMaxSeats) {
+        return 0;
+    }
+    ByteWriter w(out_buf);
+    const auto& p = msg.profile;
+    const uint8_t flags = static_cast<uint8_t>(
+        (msg.sender_is_host ? 0x01U : 0x00U) |
+        (p.is_ephemeral_guest ? 0x02U : 0x00U) |
+        (p.partner_enabled ? 0x04U : 0x00U) |
+        (p.auto_cmdr_life ? 0x08U : 0x00U));
+
+    w.write_u16(kWireMagic);
+    w.write_u8(make_ver_type(PacketType::SeatProfile));
+    w.write_u8(flags);
+    w.write_u16(msg.pod_id);
+    w.write_u16(msg.game_epoch);
+    w.write_u32(msg.sender_node_id);
+    w.write_u8(static_cast<uint8_t>(msg.writer_slot & 0x07U));
+    w.write_u8(msg.seat_index);
+
+    w.write_u32(p.owner_node_id);
+    w.write_u8(p.profile_rev);
+    w.write_u8((p.preferred_color_id < core::kMaxPaletteColors) ? p.preferred_color_id : core::kAutoColorId);
+    w.write_u8(static_cast<uint8_t>(p.mana_mask & 0x3FU));
+    w.write_u8(static_cast<uint8_t>(p.default_counter_focus));
+
+    auto write_fixed = [&](const char* src, size_t n) {
+        size_t len = 0;
+        if (src != nullptr) {
+            while (len < n && src[len] != '\0') ++len;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            w.write_u8(i < len ? static_cast<uint8_t>(src[i]) : 0U);
+        }
+    };
+    write_fixed(p.nickname, 12);
+    write_fixed(p.arc_tag, 4);
+    write_fixed(p.deck_name, 16);
+    w.write_u8(0);
+    w.write_u8(0);
+
+    if (!w.ok() || w.position() != kSeatProfilePacketSize - 2) {
+        return 0;
+    }
+    const uint16_t crc = crc16_ccitt(out_buf.first(w.position()));
+    w.write_u16(crc);
+    return w.ok() ? w.position() : 0;
+}
+
+bool decode_seat_profile(std::span<const uint8_t> pkt, SeatProfileWireMsg& out_msg) {
+    ByteReader r(pkt);
+    uint8_t flags = 0;
+    if (!verify_crc_and_header(pkt, kSeatProfilePacketSize, PacketType::SeatProfile, r, flags,
+                               out_msg.pod_id, out_msg.game_epoch, out_msg.sender_node_id,
+                               out_msg.writer_slot, out_msg.seat_index)) {
+        return false;
+    }
+    if (out_msg.seat_index >= core::kMaxSeats) {
+        return false;
+    }
+    out_msg.sender_is_host = (flags & 0x01U) != 0U;
+    out_msg.writer_slot &= 0x07U;
+
+    auto& p = out_msg.profile;
+    p = core::SeatProfile{};
+    p.is_ephemeral_guest = (flags & 0x02U) != 0U;
+    p.partner_enabled = (flags & 0x04U) != 0U;
+    p.auto_cmdr_life = (flags & 0x08U) != 0U;
+    p.owner_node_id = r.read_u32();
+    p.profile_rev = r.read_u8();
+    const uint8_t col = r.read_u8();
+    p.preferred_color_id = (col < core::kMaxPaletteColors) ? col : core::kAutoColorId;
+    p.mana_mask = static_cast<uint8_t>(r.read_u8() & 0x3FU);
+    const uint8_t fk = r.read_u8();
+    p.default_counter_focus = (fk <= static_cast<uint8_t>(core::FieldKind::DayNight))
+                                  ? static_cast<core::FieldKind>(fk)
+                                  : core::FieldKind::Poison;
+
+    auto read_fixed = [&](char* dst, size_t n, bool upper) {
+        char raw[20]{};
+        for (size_t i = 0; i < n; ++i) {
+            raw[i] = static_cast<char>(r.read_u8());
+        }
+        core::sanitize_ascii_field(raw, dst, n, upper);
+    };
+    read_fixed(p.nickname, 12, false);
+    read_fixed(p.arc_tag, 4, true);
+    read_fixed(p.deck_name, 16, false);
+    (void)r.read_u8();
+    (void)r.read_u8();
+    (void)r.read_u16();
+    return r.ok() && r.position() == kSeatProfilePacketSize;
+}
 } // namespace wire
