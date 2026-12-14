@@ -1304,4 +1304,124 @@ struct CommanderEngine::RemoteSyncBaseline {
     CountersRegister prev_ctr[kMaxSeats]{};
     CmdDmgRegister prev_cmd[kMaxSeats][kMaxSeats]{};
 };
+
+void CommanderEngine::adopt_remote_epoch(const StateSnapshot& remote, uint64_t now_ms) {
+    const bool was_zero = (game_epoch_ == 0);
+    game_epoch_ = remote.game_epoch;
+    max_observed_seq_ = 0;
+    table_cfg_ = remote.table_cfg;
+    monarch_ = remote.monarch;
+    initiative_ = remote.initiative;
+    turn_ = remote.turn;
+    storm_ = remote.storm;
+    day_night_ = remote.day_night;
+    rng_ = remote.rng;
+    for (uint8_t i = 0; i < kMaxSeats; ++i) {
+        life_[i] = remote.life[i];
+        counters_[i] = remote.counters[i];
+        life_previews_[i] = DeltaPreview{};
+        for (uint8_t j = 0; j < kMaxSeats; ++j) {
+            cmd_dmg_[i][j] = remote.cmd_dmg[i][j];
+        }
+    }
+    clear_all_gestures();
+
+    if (!turn_.is_paused) {
+        const uint64_t extra_sec = (remote.live_turn_elapsed_sec >= turn_.base_elapsed_sec)
+                                       ? (remote.live_turn_elapsed_sec - turn_.base_elapsed_sec)
+                                       : 0ULL;
+        const uint64_t extra_ms = extra_sec * 1000ULL;
+        local_turn_anchor_ms_ = (now_ms > extra_ms) ? (now_ms - extra_ms) : 0ULL;
+    } else {
+        local_turn_anchor_ms_ = now_ms;
+    }
+    if (event_log_ != nullptr) {
+        event_log_->clear(now_ms);
+        if (!was_zero) {
+            event_log_->record_discrete(LogEventKind::GameReset, table_cfg_.seat_count, 0,
+                                        0, table_cfg_.starting_life, now_ms);
+        }
+    }
+    if (was_zero && owner_cfg_.active_deck_slot >= 0 &&
+        owner_cfg_.active_deck_slot < static_cast<int8_t>(kMaxDeckPresets)) {
+        const DeckPreset& d = owner_cfg_.decks[owner_cfg_.active_deck_slot];
+        if (d.used) {
+            set_partner(home_seat_, d.partner_enabled, now_ms);
+            set_auto_cmdr_life(home_seat_, d.auto_cmdr_life, now_ms);
+        }
+    }
+    recompute_effective_colors();
+    lethal_suppressed_mask_ = 0;
+    update_victory_state(now_ms);
+}
+
+bool CommanderEngine::merge_remote_table_registers(const StateSnapshot& remote, uint64_t now_ms,
+                                                   bool& cfg_updated, bool& monarch_updated,
+                                                   bool& init_updated, bool& turn_updated,
+                                                   bool& storm_updated, bool& dn_updated,
+                                                   bool& rng_updated) {
+    bool changed = false;
+    cfg_updated = merge_lww_register(table_cfg_, remote.table_cfg, [](const TableConfigRegister& a, const TableConfigRegister& b) {
+        return (a.seat_count != b.seat_count) ? (a.seat_count < b.seat_count) : (a.starting_life < b.starting_life);
+    });
+    changed |= cfg_updated;
+    if (cfg_updated) {
+        recompute_effective_colors();
+    }
+    monarch_updated = merge_lww_register(monarch_, remote.monarch, [](const FlagSeatRegister& a, const FlagSeatRegister& b) {
+        return a.seat < b.seat;
+    });
+    changed |= monarch_updated;
+    init_updated = merge_lww_register(initiative_, remote.initiative, [](const FlagSeatRegister& a, const FlagSeatRegister& b) {
+        return a.seat < b.seat;
+    });
+    changed |= init_updated;
+
+    turn_updated = merge_lww_register(turn_, remote.turn, [](const TurnRegister& a, const TurnRegister& b) {
+        if (a.active_seat != b.active_seat) return a.active_seat < b.active_seat;
+        if (a.is_paused != b.is_paused) return a.is_paused < b.is_paused;
+        if (a.picker_nonce != b.picker_nonce) return a.picker_nonce < b.picker_nonce;
+        return a.base_elapsed_sec < b.base_elapsed_sec;
+    });
+    if (turn_updated) {
+        if (!turn_.is_paused) {
+            const uint64_t extra_sec = (remote.live_turn_elapsed_sec >= turn_.base_elapsed_sec)
+                                           ? (remote.live_turn_elapsed_sec - turn_.base_elapsed_sec)
+                                           : 0ULL;
+            const uint64_t extra_ms = extra_sec * 1000ULL;
+            local_turn_anchor_ms_ = (now_ms > extra_ms) ? (now_ms - extra_ms) : 0ULL;
+        } else {
+            local_turn_anchor_ms_ = now_ms;
+        }
+        changed = true;
+    } else if (remote.turn.stamp == turn_.stamp && !turn_.is_paused) {
+        const uint16_t local_live = live_turn_elapsed_sec(now_ms);
+        const int32_t diff = static_cast<int32_t>(remote.live_turn_elapsed_sec) - static_cast<int32_t>(local_live);
+        if (diff > 2 || diff < -2) {
+            const uint64_t extra_sec = (remote.live_turn_elapsed_sec >= turn_.base_elapsed_sec)
+                                           ? (remote.live_turn_elapsed_sec - turn_.base_elapsed_sec)
+                                           : 0ULL;
+            const uint64_t extra_ms = extra_sec * 1000ULL;
+            local_turn_anchor_ms_ = (now_ms > extra_ms) ? (now_ms - extra_ms) : 0ULL;
+        }
+    }
+
+    storm_updated = merge_lww_register(storm_, remote.storm, [](const StormRegister& a, const StormRegister& b) {
+        return a.count < b.count;
+    });
+    changed |= storm_updated;
+
+    dn_updated = merge_lww_register(day_night_, remote.day_night, [](const DayNightRegister& a, const DayNightRegister& b) {
+        return static_cast<uint8_t>(a.state) < static_cast<uint8_t>(b.state);
+    });
+    changed |= dn_updated;
+
+    rng_updated = merge_lww_register(rng_, remote.rng, [](const TableRngRegister& a, const TableRngRegister& b) {
+        if (a.actor_seat != b.actor_seat) return a.actor_seat < b.actor_seat;
+        if (a.kind != b.kind) return static_cast<uint8_t>(a.kind) < static_cast<uint8_t>(b.kind);
+        return a.result < b.result;
+    });
+    changed |= rng_updated;
+    return changed;
+}
 } // namespace core
