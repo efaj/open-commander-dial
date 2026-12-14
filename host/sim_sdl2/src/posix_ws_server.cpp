@@ -519,4 +519,71 @@ void PosixWsServer::handle_api_log(Client& c, std::string_view target, const cor
     close(c.fd);
     c.fd = -1;
 }
+
+bool PosixWsServer::handle_http_client(Client& c, core::CommanderEngine& engine,
+                                       const hal::BoardCapabilities& caps, uint64_t now_ms) {
+    std::string_view req(reinterpret_cast<const char*>(c.rx_buf.data()), c.rx_buf.size());
+    const size_t hdr_end = req.find("\r\n\r\n");
+    if (hdr_end == std::string_view::npos) return false;
+
+    const size_t line_end = req.find("\r\n");
+    std::string_view req_line = req.substr(0, line_end);
+    const size_t sp1 = req_line.find(' ');
+    const size_t sp2 = (sp1 != std::string_view::npos) ? req_line.find(' ', sp1 + 1) : std::string_view::npos;
+    if (sp1 == std::string_view::npos || sp2 == std::string_view::npos) {
+        close(c.fd);
+        c.fd = -1;
+        return false;
+    }
+    std::string_view method = req_line.substr(0, sp1);
+    std::string_view target = req_line.substr(sp1 + 1, sp2 - sp1 - 1);
+
+    if (find_ci(req.substr(0, hdr_end), "Sec-WebSocket-Key:") != std::string_view::npos &&
+        target.rfind("/ws", 0) == 0) {
+        return handle_ws_upgrade(c, req, hdr_end, target, engine, now_ms);
+    }
+    if (target.rfind("/api/owner", 0) == 0) {
+        return handle_api_owner(c, req, hdr_end, method, target, engine, now_ms);
+    }
+    if (target.rfind("/api/device-info", 0) == 0) {
+        char info_buf[512];
+        const size_t n = web::format_device_info_json(caps, engine.pod_id(), info_buf, ota_state_);
+        send_http_json(c.fd, info_buf, n);
+        close(c.fd);
+        c.fd = -1;
+        return false;
+    }
+    if (target.rfind("/api/diag", 0) == 0) {
+        handle_api_diag(c, target, engine, caps);
+        return false;
+    }
+    if (target.rfind("/api/wifi", 0) == 0) {
+        handle_api_wifi(c, req, hdr_end, method, target, engine);
+        return false;
+    }
+    if (target.rfind("/api/ota/", 0) == 0) {
+        handle_api_ota(c, method, target, engine);
+        return false;
+    }
+    if (target.rfind("/api/log", 0) == 0) {
+        handle_api_log(c, target, engine);
+        return false;
+    }
+
+    char hdr[256];
+    const int hlen = std::snprintf(
+        hdr, sizeof(hdr),
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: text/html; charset=utf-8\r\n"
+        "Content-Encoding: gzip\r\n"
+        "Cache-Control: no-cache\r\n"
+        "Content-Length: %zu\r\n"
+        "Connection: close\r\n\r\n",
+        web::kWebIndexHtmlGzLen);
+    send_all(c.fd, hdr, static_cast<size_t>(hlen));
+    send_all(c.fd, web::kWebIndexHtmlGz, web::kWebIndexHtmlGzLen);
+    close(c.fd);
+    c.fd = -1;
+    return false;
+}
 } // namespace sim
