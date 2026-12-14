@@ -221,5 +221,121 @@ svg.ic{width:16px;height:16px;flex:0 0 auto;display:inline-block;vertical-align:
   </div>
 </template>
 
+<script>
+const COLS=['#f43f5e','#10b981','#38bdf8','#f59e0b','#a855f7','#06b6d4','#ec4899','#84cc16'];
+const DN=['None','Day','Night'];
+const MANA=['W','U','B','R','G','C'];
+const THEMES=['OLED Black','Mana Glow','Chrono Ring'];
+const ROTS=['0°','90°','180°','270°'];
+const HAPS=['Off','Light','Crisp'];
+const DFOCUS=[[6,'Poison'],[7,'Energy'],[9,'Experience'],[4,'Commander Tax'],[5,'Partner Tax'],[8,'Radiation'],[13,'The Ring'],[14,'Speed'],[15,'Storm']];
+const CATS=[['all','All'],['life','Life'],['cmd','Commander'],['ctr','Counters'],['des','Designations'],['rng','Rolls & Turns']];
+const CTRS=[
+  ['Poison','poison',31,'i-poison','n'],
+  ['Energy','energy',127,'i-energy','n'],
+  ['Experience','exp',63,'i-exp','n'],
+  ['Commander Tax','tax',15,'i-tax','t'],
+  ['Partner Tax','tax_p',15,'i-tax','t'],
+  ['Radiation','rad',31,'i-rad','n'],
+  ['The Ring','ring',4,'i-ring','p'],
+  ['Speed','spd',4,'i-speed','s']
+];
+const CMAPS={
+  4:['Commander Tax','i-tax','t'],5:['Partner Tax','i-tax','t'],6:['Poison','i-poison','n'],
+  7:['Energy','i-energy','n'],8:['Radiation','i-rad','n'],9:['Experience','i-exp','n'],
+  13:['The Ring','i-ring','p'],14:['Speed','i-speed','p'],15:['Storm Count','i-storm','n']
+};
+
+let st=null,mySeat=0,tab='pod',ws=null,cmdPrt=0,logs=[],seenIds=new Set(),lastLogId=0,logEp=0,storagePod=null;
+let logSeatFilter='all',logCatFilter='all',logQuery='';
+let gAnchor=null,gDelta=0,gAt=0,dPrev=0,dAt=0,clkAnchor=performance.now();
+let ownerCfg=null,deckSel=0,editGuest=-1,guestDraft=null,ownMsg='',ngSeats=null,ngLife=40;
+let devInfo=null,wifiCfg=null,wifiPw='',otaSt=null,otaFile=null,diagSt=null;
+const qPin=new URLSearchParams(location.search).get('pin')||'';
+let activePin=qPin;
+
+const $=id=>document.getElementById(id);
+const ce=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e;};
+const mb=(c,x,fn)=>{const b=ce('button',c,x);b.onclick=fn;return b;};
+const mkIn=(l,v,m,fn)=>{const f=ce('div','fld'),i=ce('input','inp');i.value=v||'';i.maxLength=m;i.oninput=e=>fn(e.target.value);f.append(ce('span','lbl',l),i);return f;};
+const pName=i=>{
+  if(i>=0&&i<6){
+    const s=st&&st.seats&&st.seats[i];
+    if(s&&s.name)return s.name;
+    return `Player ${i+1}`;
+  }
+  return 'Table';
+};
+const sCol=i=>(i>=0&&i<6)?COLS[(st&&st.seats&&st.seats[i]&&st.seats[i].color!==undefined?st.seats[i].color:i)%8]:'#94a3b8';
+function mkMana(mask,onChg){
+  const w=ce('span','mana-row');
+  MANA.forEach((m,i)=>{
+    const bit=1<<i,on=(mask&bit)!==0;
+    if(!onChg&&!on)return;
+    const b=ce(onChg?'button':'span','mpip'+(on?' on':'')+(onChg?'':' mini'),m);
+    if(onChg)b.onclick=()=>onChg(mask^bit);
+    w.appendChild(b);
+  });
+  return w;
+}
+function mkSwatches(cur,onPick,allowAuto){
+  const w=ce('div','swatches');
+  COLS.forEach((hex,i)=>{
+    const b=mb('sw'+(cur===i?' on':''),'',()=>onPick(i));
+    b.style.background=hex;b.title=`Color ${i+1}`;w.appendChild(b);
+  });
+  if(allowAuto)w.appendChild(mb('pill sm'+(cur===255?' on':''),'Auto',()=>onPick(255)));
+  return w;
+}
+function fmtClk(s){const m=Math.floor(s/60),r=s%60;return String(m).padStart(2,'0')+':'+String(r).padStart(2,'0');}
+function liveClk(){
+  if(!st)return 0;
+  if(st.turn.paused)return st.turn.base_sec;
+  return st.turn.base_sec+Math.max(0,Math.floor((performance.now()-clkAnchor)/1000));
+}
+function mkSvg(id,color){
+  const s=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  s.setAttribute('class','ic');
+  if(color)s.style.color=color;
+  s.appendChild(mkUse(id));
+  return s;
+}
+function mkUse(id){const u=document.createElementNS('http://www.w3.org/2000/svg','use');u.setAttribute('href','#'+id);return u;}
+function storeKey(pod,ep){return `ocd_logs_${pod}_${ep}`;}
+function epKey(pod){return `ocd_ep_${pod}`;}
+function clearOldEpochs(pod,keepEp){
+  try{
+    const rm=[];
+    for(let i=0;i<sessionStorage.length;i++){
+      const k=sessionStorage.key(i);
+      if(k&&k.startsWith(`ocd_logs_${pod}_`)&&k!==storeKey(pod,keepEp))rm.push(k);
+    }
+    rm.forEach(k=>sessionStorage.removeItem(k));
+  }catch(_){}
+}
+function saveLogs(pod,ep){
+  if(pod===null||pod===undefined||!ep)return;
+  try{
+    sessionStorage.setItem(epKey(pod),String(ep));
+    sessionStorage.setItem(storeKey(pod,ep),JSON.stringify(logs));
+  }catch(_){}
+}
+function loadLogs(pod,ep){
+  if(pod===null||pod===undefined||!ep)return;
+  try{
+    const prevEp=sessionStorage.getItem(epKey(pod));
+    if(prevEp&&Number(prevEp)!==ep){
+      clearOldEpochs(pod,ep);
+      sessionStorage.setItem(epKey(pod),String(ep));
+      return;
+    }
+    const raw=sessionStorage.getItem(storeKey(pod,ep));
+    if(raw){
+      const arr=JSON.parse(raw);
+      if(Array.isArray(arr))arr.forEach(x=>pushLogEntry(x,true));
+    }
+  }catch(_){}
+}
+</script>
 </body>
 </html>
