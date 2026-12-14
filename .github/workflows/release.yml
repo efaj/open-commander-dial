@@ -95,3 +95,87 @@ jobs:
           name: fw-${{ matrix.board }}
           path: dist/
 
+  publish-release-and-pages:
+    needs: [release-please, build-firmware]
+    if: always() && (needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch') && needs.build-firmware.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fw-*
+          path: dist
+          merge-multiple: true
+
+      - name: Assemble SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat dist/*.sha256 | sort > dist/SHA256SUMS.txt
+          rm -f dist/*.sha256
+
+      - name: Upload binaries to GitHub Release
+        if: needs.release-please.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "${{ needs.release-please.outputs.tag_name }}" \
+            dist/open-dial-*-ota.bin \
+            dist/open-dial-*-factory-merged.bin \
+            dist/SHA256SUMS.txt \
+            --clobber
+
+      - name: Generate GitHub Pages WebSerial Flasher + OTA Manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ needs.release-please.outputs.version }}"
+          if [ -z "$VER" ]; then
+            VER="${{ github.event.inputs.version }}"
+          fi
+          if [ -z "$VER" ]; then
+            VER="$(python3 -c 'import json; print(json.load(open(".release-please-manifest.json"))["."])')"
+          fi
+          BASE_URL="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}"
+          python3 scripts/generate_pages_bundle.py \
+            --version "$VER" \
+            --base-url "$BASE_URL" \
+            --binaries-dir dist \
+            --web-flasher-dir web_flasher \
+            --out-dir _site
+          python3 -c '
+import pathlib, sys
+bad = ("owner/open-commander-dial", "owner.github.io", "<owner>")
+targets = [pathlib.Path("_site/ota/manifest.json")] + sorted(pathlib.Path("dist").glob("open-dial-*-ota.bin"))
+for p in targets:
+    data = p.read_bytes()
+    for pat in bad:
+        if pat.encode("ascii") in data:
+            print(f"ERROR: Found unreplaced placeholder {pat!r} in {p}", file=sys.stderr)
+            sys.exit(1)
+print("Verified OTA binaries & manifest contain no placeholder repo strings.")
+'
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
