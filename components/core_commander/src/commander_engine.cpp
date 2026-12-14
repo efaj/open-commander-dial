@@ -446,4 +446,104 @@ void CommanderEngine::adjust_counter(uint8_t seat, FieldKind counter_kind, int16
             break;
     }
 }
+
+void CommanderEngine::adjust_storm(int16_t delta, uint64_t now_ms) {
+    apply_anchored_delta(FieldKind::Storm, 0, 0, delta, now_ms);
+}
+
+void CommanderEngine::set_life_target(uint8_t seat, int16_t target_life, uint64_t now_ms) {
+    if (seat >= kMaxSeats) {
+        return;
+    }
+    ensure_active_epoch();
+    const int16_t prev = life_[seat].value;
+    const int32_t clamped = clamp_field_value(FieldKind::Life, target_life);
+    for (uint8_t i = 0; i < kMaxGestures; ++i) {
+        if (gestures_[i].active && gestures_[i].kind == FieldKind::Life && gestures_[i].seat == seat) {
+            gestures_[i].active = false;
+        }
+    }
+    if (clamped == prev) {
+        return;
+    }
+    write_field_value(FieldKind::Life, seat, 0, clamped);
+    record_life_preview(seat, static_cast<int16_t>(clamped - prev), now_ms);
+    log_field_coalesced(FieldKind::Life, seat, 0, prev, clamped, now_ms);
+    clear_lethal_suppression_if_recovered(seat);
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::set_cmdr_damage_target(uint8_t target_seat, uint8_t source_seat, bool is_partner,
+                                             uint8_t target_dmg, bool apply_auto_life, uint64_t now_ms) {
+    if (target_seat >= kMaxSeats || source_seat >= kMaxSeats) {
+        return;
+    }
+    ensure_active_epoch();
+    const FieldKind k = is_partner ? FieldKind::CmdPartner : FieldKind::CmdPrimary;
+    const int32_t prev_dmg = read_field_value(k, target_seat, source_seat);
+    for (uint8_t i = 0; i < kMaxGestures; ++i) {
+        if (gestures_[i].active && gestures_[i].kind == k &&
+            gestures_[i].seat == target_seat && gestures_[i].sub == source_seat) {
+            gestures_[i].active = false;
+        }
+    }
+    if (static_cast<int32_t>(target_dmg) == prev_dmg) {
+        return;
+    }
+    write_field_value(k, target_seat, source_seat, target_dmg);
+    log_field_coalesced(k, target_seat, source_seat, prev_dmg, target_dmg, now_ms);
+    const int32_t diff = static_cast<int32_t>(target_dmg) - prev_dmg;
+    if (apply_auto_life && counters_[target_seat].auto_cmdr_life_sub && diff != 0) {
+        const int16_t prev_life = life_[target_seat].value;
+        const int32_t new_life = clamp_field_value(FieldKind::Life, prev_life - diff);
+        if (new_life != prev_life) {
+            write_field_value(FieldKind::Life, target_seat, 0, new_life);
+            record_life_preview(target_seat, static_cast<int16_t>(new_life - prev_life), now_ms);
+            log_field_coalesced(FieldKind::Life, target_seat, 0, prev_life, new_life, now_ms);
+        }
+    }
+    clear_lethal_suppression_if_recovered(target_seat);
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::set_counter_target(uint8_t seat, FieldKind counter_kind, uint8_t target_val, uint64_t now_ms) {
+    if (counter_kind == FieldKind::Storm) {
+        set_storm_target(target_val, now_ms);
+        return;
+    }
+    if (seat >= kMaxSeats) {
+        return;
+    }
+    switch (counter_kind) {
+        case FieldKind::TaxPrimary:
+        case FieldKind::TaxPartner:
+        case FieldKind::Poison:
+        case FieldKind::Energy:
+        case FieldKind::Rad:
+        case FieldKind::Experience:
+        case FieldKind::RingTier:
+        case FieldKind::Speed: {
+            ensure_active_epoch();
+            for (uint8_t i = 0; i < kMaxGestures; ++i) {
+                if (gestures_[i].active && gestures_[i].kind == counter_kind && gestures_[i].seat == seat) {
+                    gestures_[i].active = false;
+                }
+            }
+            const int32_t prev = read_field_value(counter_kind, seat, 0);
+            const int32_t clamped = clamp_field_value(counter_kind, target_val);
+            if (clamped == prev) {
+                return;
+            }
+            write_field_value(counter_kind, seat, 0, clamped);
+            log_field_coalesced(counter_kind, seat, 0, prev, clamped, now_ms);
+            if (counter_kind == FieldKind::Poison) {
+                clear_lethal_suppression_if_recovered(seat);
+            }
+            dirty_sync_ = true;
+            break;
+        }
+        default:
+            break;
+    }
+}
 } // namespace core
