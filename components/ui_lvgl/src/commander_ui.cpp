@@ -1890,4 +1890,84 @@ void CommanderUi::refresh_main_chips() {
         }
     }
 }
+
+void CommanderUi::refresh_main_hub(uint64_t now_ms) {
+    const bool is_proxy = (editing_seat_ != engine_->home_seat());
+    set_hidden(proxy_ring_, !is_proxy);
+    if (is_proxy) {
+        const lv_color_t want = lv_color_hex(engine_->effective_seat_color_hex(editing_seat_));
+        if (!lv_color_eq(lv_obj_get_style_border_color(proxy_ring_, 0), want)) {
+            lv_obj_set_style_border_color(proxy_ring_, want, 0);
+        }
+    }
+
+    char sname[16]{};
+    format_seat_short(editing_seat_, sname, sizeof(sname));
+    char hbuf[32];
+    lv_color_t hcol{};
+    if (is_proxy) {
+        std::snprintf(hbuf, sizeof(hbuf), "EDITING %s", sname);
+        hcol = lv_color_hex(engine_->effective_seat_color_hex(editing_seat_));
+    } else {
+        std::snprintf(hbuf, sizeof(hbuf), "%s%s", sname,
+                      (engine_->turn().active_seat == editing_seat_) ? " \u2022 TURN" : "");
+        hcol = lv_color_hex(engine_->turn().active_seat == editing_seat_ ? kGoldColor : kTextMuted);
+    }
+    if (!lv_color_eq(lv_obj_get_style_text_color(header_lbl_, 0), hcol)) {
+        lv_obj_set_style_text_color(header_lbl_, hcol, 0);
+    }
+    set_label_if_changed(header_lbl_, hbuf);
+
+    const int16_t life = engine_->seat_life_display(editing_seat_, now_ms);
+    char lbuf[16];
+    std::snprintf(lbuf, sizeof(lbuf), "%d", life);
+    set_label_if_changed(life_lbl_, lbuf);
+    const lv_color_t lcol = lv_color_hex(engine_->is_seat_eliminated(editing_seat_) ? kDangerColor : 0xFFFFFFU);
+    if (!lv_color_eq(lv_obj_get_style_text_color(life_lbl_, 0), lcol)) {
+        lv_obj_set_style_text_color(life_lbl_, lcol, 0);
+    }
+
+    const int16_t delta = engine_->seat_delta_preview(editing_seat_, now_ms);
+    if (delta != 0) {
+        char dbuf[16];
+        std::snprintf(dbuf, sizeof(dbuf), "%+d", delta);
+        set_label_if_changed(delta_lbl_, dbuf);
+        const lv_color_t dcol = lv_color_hex(delta > 0 ? kSuccessColor : kDangerColor);
+        if (!lv_color_eq(lv_obj_get_style_text_color(delta_lbl_, 0), dcol)) {
+            lv_obj_set_style_text_color(delta_lbl_, dcol, 0);
+        }
+        set_hidden(delta_lbl_, false);
+    } else {
+        set_hidden(delta_lbl_, true);
+    }
+
+    refresh_main_alerts(now_ms);
+    refresh_main_chips();
+}
+
+void CommanderUi::set_sub_button(uint8_t idx, int32_t x_off, int32_t y_off, int32_t w, int32_t h,
+                                 const char* txt, uint32_t bg_hex, uint32_t border_hex,
+                                 VectorIconKind icon, uint32_t icon_fg) {
+    if (idx >= kMaxSubBtns) return;
+    lv_obj_t* b = sub_btns_[idx];
+    if (lv_obj_get_width(b) != w || lv_obj_get_height(b) != h) {
+        lv_obj_set_size(b, w, h);
+    }
+    lv_obj_align(b, LV_ALIGN_CENTER, x_off, y_off);
+    set_bg_and_border(b, bg_hex, border_hex);
+    const int32_t sq_sz = std::max<int32_t>(10, px_from_pct(dia_, 3.6f));
+    const int32_t iw = (icon == VectorIconKind::MonarchCrown) ? std::max<int32_t>(15, px_from_pct(dia_, 6.2f)) : sq_sz;
+    const int32_t ih = (icon == VectorIconKind::MonarchCrown) ? std::max<int32_t>(11, px_from_pct(dia_, 4.5f)) : sq_sz;
+    if (lv_obj_get_width(sub_btn_icons_[idx]) != iw || lv_obj_get_height(sub_btn_icons_[idx]) != ih) {
+        lv_obj_set_size(sub_btn_icons_[idx], iw, ih);
+    }
+    set_icon_spec(sub_btn_icons_[idx], sub_btn_icon_specs_[idx], icon, icon_fg, bg_hex);
+    const bool has_txt = (txt != nullptr && txt[0] != '\0');
+    set_hidden(sub_btn_lbls_[idx], !has_txt);
+    if (has_txt) {
+        set_label_if_changed(sub_btn_lbls_[idx], txt);
+    }
+    set_hidden(b, false);
+    if (idx + 1 > active_sub_btns_) active_sub_btns_ = static_cast<uint8_t>(idx + 1);
+}
 } // namespace ui
