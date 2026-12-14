@@ -1787,4 +1787,107 @@ void CommanderUi::refresh_main_alerts(uint64_t now_ms) {
         set_hidden(alert_pill_, true);
     }
 }
+
+void CommanderUi::refresh_main_chips() {
+    HomeChipItem items[14]{};
+    uint8_t nitems = 0;
+    auto push_chip = [&](VectorIconKind icon, uint32_t fg, uint32_t bg, uint32_t border, const char* txt) {
+        if (nitems < 14) {
+            items[nitems].icon = icon;
+            items[nitems].icon_fg = fg;
+            items[nitems].bg = bg;
+            items[nitems].border = border;
+            std::snprintf(items[nitems].text, sizeof(items[nitems].text), "%s", txt);
+            ++nitems;
+        }
+    };
+
+    const auto& ctr = engine_->seat_counters(editing_seat_);
+    char tmp[12];
+    if (engine_->monarch_seat() == editing_seat_) {
+        push_chip(VectorIconKind::MonarchCrown, kMonarchGold, 0x332607U, kMonarchGold, "");
+    }
+    if (ctr.poison > 0) {
+        std::snprintf(tmp, sizeof(tmp), "%u", ctr.poison);
+        push_chip(VectorIconKind::PoisonPhi, 0x4ADE80U, 0x0E2918U, 0x22C55EU, tmp);
+    }
+    if (ctr.energy > 0) {
+        std::snprintf(tmp, sizeof(tmp), "%u", ctr.energy);
+        push_chip(VectorIconKind::EnergyBolt, 0x38BDF8U, 0x0C2338U, 0x38BDF8U, tmp);
+    }
+    if (ctr.tax_primary_steps > 0) {
+        std::snprintf(tmp, sizeof(tmp), "TAX+%u", ctr.tax_primary_steps * 2U);
+        push_chip(VectorIconKind::None, 0, kSurfaceColor, 0x64748BU, tmp);
+    }
+    if (ctr.tax_partner_steps > 0) {
+        std::snprintf(tmp, sizeof(tmp), "TAX2+%u", ctr.tax_partner_steps * 2U);
+        push_chip(VectorIconKind::None, 0, kSurfaceColor, 0x64748BU, tmp);
+    }
+    if (ctr.experience > 0) {
+        std::snprintf(tmp, sizeof(tmp), "%u EXP", ctr.experience);
+        push_chip(VectorIconKind::None, 0, kSurfaceColor, 0x818CF8U, tmp);
+    }
+    if (ctr.rad > 0) {
+        std::snprintf(tmp, sizeof(tmp), "%u RAD", ctr.rad);
+        push_chip(VectorIconKind::None, 0, 0x1E2E14U, 0x84CC16U, tmp);
+    }
+    if (ctr.ring_tier > 0) {
+        std::snprintf(tmp, sizeof(tmp), "RNG %u", ctr.ring_tier);
+        push_chip(VectorIconKind::None, 0, 0x2E240AU, kGoldColor, tmp);
+    }
+    if (ctr.speed > 0) {
+        std::snprintf(tmp, sizeof(tmp), "SPD %u", ctr.speed);
+        push_chip(VectorIconKind::None, 0, 0x331B0CU, 0xF97316U, tmp);
+    }
+    if (engine_->initiative_seat() == editing_seat_) {
+        push_chip(VectorIconKind::None, 0, 0x332607U, 0xF59E0BU, "INIT");
+    }
+    if (ctr.citys_blessing) {
+        push_chip(VectorIconKind::None, 0, 0x2E1A47U, 0xA855F7U, "BLES");
+    }
+    if (engine_->storm_count() > 0) {
+        std::snprintf(tmp, sizeof(tmp), "STRM %u", engine_->storm_count());
+        push_chip(VectorIconKind::None, 0, 0x1E1B4BU, 0x6366F1U, tmp);
+    }
+    if (engine_->day_night() == core::DayNight::Day) {
+        push_chip(VectorIconKind::DaySun, kGoldColor, 0x3D2607U, kGoldColor, "");
+    } else if (engine_->day_night() == core::DayNight::Night) {
+        push_chip(VectorIconKind::NightMoon, 0xC7D2FEU, 0x1E1B4BU, 0x818CF8U, "");
+    }
+
+    const int32_t chip_icon_sq = std::max<int32_t>(10, px_from_pct(dia_, 3.4f));
+    const int32_t chip_crown_w = std::max<int32_t>(12, px_from_pct(dia_, 4.5f));
+    const int32_t chip_crown_h = std::max<int32_t>(9, px_from_pct(dia_, 3.3f));
+    const uint8_t max_show = (dia_ <= 240) ? 4U : kMaxHomeChips;
+    const uint8_t show_cnt = (nitems <= max_show) ? nitems : max_show;
+    for (uint8_t i = 0; i < kMaxHomeChips; ++i) {
+        if (i >= show_cnt) {
+            set_hidden(chip_objs_[i], true);
+            continue;
+        }
+        set_hidden(chip_objs_[i], false);
+        if (nitems > max_show && i == max_show - 1U) {
+            char more_buf[8];
+            std::snprintf(more_buf, sizeof(more_buf), "+%u", static_cast<unsigned>(nitems - (max_show - 1U)));
+            set_bg_and_border(chip_objs_[i], kSurfaceColor, 0x475569U);
+            set_icon_spec(chip_icons_[i], chip_icon_specs_[i], VectorIconKind::None, 0, 0);
+            set_label_if_changed(chip_lbls_[i], more_buf);
+            set_hidden(chip_lbls_[i], false);
+        } else {
+            const HomeChipItem& it = items[i];
+            const int32_t iw = (it.icon == VectorIconKind::MonarchCrown) ? chip_crown_w : chip_icon_sq;
+            const int32_t ih = (it.icon == VectorIconKind::MonarchCrown) ? chip_crown_h : chip_icon_sq;
+            if (lv_obj_get_width(chip_icons_[i]) != iw || lv_obj_get_height(chip_icons_[i]) != ih) {
+                lv_obj_set_size(chip_icons_[i], iw, ih);
+            }
+            set_bg_and_border(chip_objs_[i], it.bg, it.border);
+            set_icon_spec(chip_icons_[i], chip_icon_specs_[i], it.icon, it.icon_fg, it.bg);
+            const bool has_txt = (it.text[0] != '\0');
+            set_hidden(chip_lbls_[i], !has_txt);
+            if (has_txt) {
+                set_label_if_changed(chip_lbls_[i], it.text);
+            }
+        }
+    }
+}
 } // namespace ui
