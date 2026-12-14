@@ -469,4 +469,84 @@ void CommanderUi::build_main_hub_widgets() {
         dock_labels_[i] = l;
     }
 }
+
+void CommanderUi::build_subview_modal_widgets() {
+    // Sub-view overlay panel inside the circular safe zone (78% diameter; dock hides beneath)
+    sub_panel_ = lv_obj_create(root_);
+    const int32_t sub_sz = px_from_pct(dia_, 78.0f);
+    lv_obj_set_size(sub_panel_, sub_sz, sub_sz);
+    lv_obj_center(sub_panel_);
+    style_pill(sub_panel_, 0x0F172AU, 0x334155U, LV_RADIUS_CIRCLE);
+    lv_obj_remove_flag(sub_panel_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(sub_panel_, LV_OBJ_FLAG_HIDDEN);
+
+    sub_title_ = lv_label_create(sub_panel_);
+    lv_obj_set_style_text_font(sub_title_, typo_.header, 0);
+    lv_obj_set_style_text_color(sub_title_, lv_color_hex(0x94A3B8), 0);
+    lv_obj_align(sub_title_, LV_ALIGN_CENTER, 0, -px_from_pct(dia_, 29.0f));
+
+    sub_value_ = lv_label_create(sub_panel_);
+    lv_obj_set_style_text_font(sub_value_, typo_.life_compact, 0);
+    lv_obj_set_style_text_color(sub_value_, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(sub_value_, LV_ALIGN_CENTER, 0, -px_from_pct(dia_, 17.5f));
+
+    const int32_t btn_icon_sz = std::max<int32_t>(10, px_from_pct(dia_, 3.6f));
+    for (uint8_t i = 0; i < kMaxSubBtns; ++i) {
+        lv_obj_t* b = lv_obj_create(sub_panel_);
+        style_pill(b, kSurfaceHiColor, 0x475569U, px_from_pct(dia_, 4.0f));
+        lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(b, std::max<int32_t>(2, px_from_pct(dia_, 0.9f)), 0);
+        lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
+
+        lv_obj_t* ic = lv_obj_create(b);
+        lv_obj_set_size(ic, btn_icon_sz, btn_icon_sz);
+        lv_obj_set_style_bg_opa(ic, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(ic, 0, 0);
+        lv_obj_set_style_pad_all(ic, 0, 0);
+        lv_obj_remove_flag(ic, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+        lv_obj_set_user_data(ic, &sub_btn_icon_specs_[i]);
+        lv_obj_add_event_cb(ic, draw_vector_icon_event_cb, LV_EVENT_DRAW_MAIN, nullptr);
+        lv_obj_add_flag(ic, LV_OBJ_FLAG_HIDDEN);
+
+        lv_obj_t* l = lv_label_create(b);
+        lv_obj_set_style_text_font(l, typo_.pill, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(0xF8FAFC), 0);
+
+        sub_btns_[i] = b;
+        sub_btn_icons_[i] = ic;
+        sub_btn_lbls_[i] = l;
+    }
+
+    qr_obj_ = lv_qrcode_create(sub_panel_);
+    const int32_t qr_sz = px_from_pct(dia_, 31.0f);
+    lv_qrcode_set_size(qr_obj_, qr_sz);
+    lv_qrcode_set_dark_color(qr_obj_, lv_color_hex(0x0B0F19));
+    lv_qrcode_set_light_color(qr_obj_, lv_color_hex(0xF8FAFC));
+    lv_obj_align(qr_obj_, LV_ALIGN_CENTER, 0, -px_from_pct(dia_, 2.0f));
+    lv_obj_add_flag(qr_obj_, LV_OBJ_FLAG_HIDDEN);
+
+    ota_arc_ = lv_arc_create(sub_panel_);
+    lv_obj_set_size(ota_arc_, sub_sz - 12, sub_sz - 12);
+    lv_obj_center(ota_arc_);
+    lv_arc_set_range(ota_arc_, 0, 100);
+    lv_arc_set_value(ota_arc_, 0);
+    lv_arc_set_bg_angles(ota_arc_, 0, 360);
+    lv_arc_set_rotation(ota_arc_, 270);
+    lv_obj_remove_style(ota_arc_, nullptr, LV_PART_KNOB);
+    lv_obj_remove_flag(ota_arc_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_arc_width(ota_arc_, std::max<int32_t>(5, px_from_pct(dia_, 2.2f)), LV_PART_MAIN);
+    lv_obj_set_style_arc_width(ota_arc_, std::max<int32_t>(5, px_from_pct(dia_, 2.2f)), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(ota_arc_, lv_color_hex(0x1E293BU), LV_PART_MAIN);
+    lv_obj_set_style_arc_color(ota_arc_, lv_color_hex(0x38BDF8U), LV_PART_INDICATOR);
+    lv_obj_add_flag(ota_arc_, LV_OBJ_FLAG_HIDDEN);
+
+    diag_lbl_ = lv_label_create(sub_panel_);
+    lv_obj_set_style_text_font(diag_lbl_, typo_.pill, 0);
+    lv_obj_set_style_text_color(diag_lbl_, lv_color_hex(0xE2E8F0U), 0);
+    lv_obj_set_style_text_align(diag_lbl_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(diag_lbl_, LV_ALIGN_CENTER, 0, -px_from_pct(dia_, 9.5f));
+    lv_obj_add_flag(diag_lbl_, LV_OBJ_FLAG_HIDDEN);
+}
 } // namespace ui
