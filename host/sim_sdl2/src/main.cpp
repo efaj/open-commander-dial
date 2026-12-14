@@ -347,4 +347,85 @@ int dump_headless_outputs(const SimCliOpts& opt, const sim::SdlBoardHal& hal,
     }
     return 0;
 }
+
+struct SimLoopCtx {
+    const SimCliOpts& opt;
+    sim::SdlBoardHal& hal;
+    sim::FileNvsStore& nvs;
+    sim::UdpPeerTransport& transport;
+    core::CommanderEngine& engine;
+    wire::MatchRecoveryController& recovery;
+    ui::CommanderUi& ui;
+    sim::PosixWsServer& ws_server;
+    const core::WifiOtaConfig& wifi_cfg;
+    core::OtaManifestResult& ota_manifest;
+    core::OtaStatusSnapshot& ota_status;
+    const std::string& advertise_ip;
+    bool headless;
+};
+
+void run_sim_loop(SimLoopCtx& ctx, uint64_t t0) {
+    int tick_count = 0;
+    bool auto_applied = false;
+    uint64_t last_loop_ms = t0;
+    while (ctx.hal.process_events()) {
+        const uint64_t now_ms = steady_now_ms();
+        const uint32_t dt = static_cast<uint32_t>(now_ms - last_loop_ms);
+        last_loop_ms = now_ms;
+        lv_tick_inc(dt > 0 ? dt : 16);
+
+        bool push_ws_state = ctx.ui.is_phone_setup_mode() ? false : drain_udp_packets(ctx.transport, ctx.engine, now_ms);
+        if (ctx.headless && !auto_applied && tick_count >= 10) {
+            auto_applied = true;
+            if (ctx.opt.auto_delta != 0) {
+                ctx.engine.adjust_life(ctx.opt.seat, static_cast<int16_t>(ctx.opt.auto_delta), now_ms);
+                push_ws_state = true;
+            }
+            if (ctx.opt.auto_cmdr_src >= 0 && ctx.opt.auto_cmdr_src < core::kMaxSeats) {
+                ctx.engine.adjust_cmdr_damage(ctx.opt.seat, static_cast<uint8_t>(ctx.opt.auto_cmdr_src), false, 5, now_ms);
+                push_ws_state = true;
+            }
+        }
+
+        ctx.engine.tick(now_ms);
+        ctx.recovery.tick(ctx.engine, &ctx.nvs, &ctx.hal, now_ms);
+        ctx.ui.update(now_ms);
+        if (ctx.ui.consume_ota_check_request() || ctx.ws_server.consume_ota_check_request()) {
+            sim::SimOtaClient::check_manifest(ctx.wifi_cfg, ctx.hal.capabilities(), ctx.opt.ota_manifest_arg,
+                                              ctx.ota_manifest, ctx.ota_status);
+            ctx.ui.set_ota_status(ctx.ota_status);
+        }
+        if ((ctx.ui.consume_ota_install_request() || ctx.ws_server.consume_ota_install_request()) &&
+            ctx.ota_status.status == core::OtaCheckStatus::UpdateAvailable) {
+            sim::SimOtaClient::perform_ota(ctx.ota_status.pending_target, ctx.hal.capabilities(),
+                                           nullptr, nullptr, ctx.ota_status);
+            ctx.ui.set_ota_status(ctx.ota_status);
+        }
+        g_fb.rot = ctx.ui.screen_rotation();
+        if (ctx.ui.consume_rotation_changed()) lv_obj_invalidate(lv_screen_active());
+
+        if ((ctx.engine.is_host() || ctx.ui.is_phone_setup_mode()) && !ctx.ws_server.is_running() &&
+            (!ctx.headless || ctx.opt.ws_server_explicit) && ctx.ws_server.start(ctx.opt.http_port)) {
+            char join_url[96];
+            std::snprintf(join_url, sizeof(join_url), "http://%s:%u/",
+                          ctx.advertise_ip.c_str(), ctx.ws_server.bound_port());
+            ctx.ui.set_join_url(join_url);
+            log_qr_url(ctx.ws_server, ctx.advertise_ip, ctx.engine.pod_id());
+        }
+        if (ctx.ws_server.is_running() && ctx.ws_server.poll_once(ctx.engine, ctx.hal.capabilities(), now_ms)) {
+            push_ws_state = true;
+        }
+        if (!ctx.ui.is_phone_setup_mode()) {
+            broadcast_pending_packets(ctx.transport, ctx.engine, ctx.opt.has_encoder, now_ms, push_ws_state);
+        }
+        if (push_ws_state && ctx.ws_server.is_running()) ctx.ws_server.broadcast_state(ctx.engine, now_ms);
+        if (ctx.ws_server.is_running()) ctx.ws_server.broadcast_logs(ctx.engine);
+
+        lv_timer_handler();
+        ctx.hal.present_rgb565(g_fb.pixels.data(), ctx.opt.res, ctx.opt.res);
+        if (ctx.headless && ++tick_count >= ctx.opt.headless_ticks) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+}
+
 } // namespace
