@@ -546,4 +546,114 @@ void CommanderEngine::set_counter_target(uint8_t seat, FieldKind counter_kind, u
             break;
     }
 }
+
+void CommanderEngine::set_storm_target(uint8_t target_val, uint64_t now_ms) {
+    ensure_active_epoch();
+    for (uint8_t i = 0; i < kMaxGestures; ++i) {
+        if (gestures_[i].active && gestures_[i].kind == FieldKind::Storm) {
+            gestures_[i].active = false;
+        }
+    }
+    const int32_t prev = storm_.count;
+    const int32_t clamped = clamp_field_value(FieldKind::Storm, target_val);
+    if (clamped == prev) {
+        return;
+    }
+    write_field_value(FieldKind::Storm, 0, 0, clamped);
+    log_field_coalesced(FieldKind::Storm, 0, 0, prev, clamped, now_ms);
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::toggle_partner(uint8_t seat, uint64_t now_ms) {
+    if (seat < kMaxSeats) {
+        set_partner(seat, !counters_[seat].has_partner, now_ms);
+    }
+}
+
+void CommanderEngine::set_partner(uint8_t seat, bool enabled, uint64_t /*now_ms*/) {
+    if (seat >= kMaxSeats || counters_[seat].has_partner == enabled) {
+        return;
+    }
+    ensure_active_epoch();
+    counters_[seat].has_partner = enabled;
+    counters_[seat].stamp = next_stamp(counters_[seat].stamp);
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::toggle_auto_cmdr_life(uint8_t seat, uint64_t now_ms) {
+    if (seat < kMaxSeats) {
+        set_auto_cmdr_life(seat, !counters_[seat].auto_cmdr_life_sub, now_ms);
+    }
+}
+
+void CommanderEngine::set_auto_cmdr_life(uint8_t seat, bool enabled, uint64_t /*now_ms*/) {
+    if (seat >= kMaxSeats || counters_[seat].auto_cmdr_life_sub == enabled) {
+        return;
+    }
+    ensure_active_epoch();
+    counters_[seat].auto_cmdr_life_sub = enabled;
+    counters_[seat].stamp = next_stamp(counters_[seat].stamp);
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::toggle_monarch(uint8_t seat, uint64_t now_ms) {
+    if (seat >= kMaxSeats) {
+        return;
+    }
+    ensure_active_epoch();
+    const uint8_t prev = monarch_.seat;
+    monarch_.seat = (monarch_.seat == seat) ? kNoSeat : seat;
+    monarch_.stamp = next_stamp(monarch_.stamp);
+    if (event_log_ != nullptr) {
+        event_log_->record_discrete(LogEventKind::MonarchChange, monarch_.seat, 0,
+                                    prev == kNoSeat ? -1 : static_cast<int16_t>(prev),
+                                    monarch_.seat == kNoSeat ? -1 : static_cast<int16_t>(monarch_.seat),
+                                    now_ms);
+    }
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::toggle_initiative(uint8_t seat, uint64_t now_ms) {
+    if (seat >= kMaxSeats) {
+        return;
+    }
+    ensure_active_epoch();
+    const uint8_t prev = initiative_.seat;
+    initiative_.seat = (initiative_.seat == seat) ? kNoSeat : seat;
+    initiative_.stamp = next_stamp(initiative_.stamp);
+    if (event_log_ != nullptr) {
+        event_log_->record_discrete(LogEventKind::InitiativeChange, initiative_.seat, 0,
+                                    prev == kNoSeat ? -1 : static_cast<int16_t>(prev),
+                                    initiative_.seat == kNoSeat ? -1 : static_cast<int16_t>(initiative_.seat),
+                                    now_ms);
+    }
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::toggle_citys_blessing(uint8_t seat, uint64_t now_ms) {
+    if (seat < kMaxSeats) {
+        set_citys_blessing(seat, !counters_[seat].citys_blessing, now_ms);
+    }
+}
+
+void CommanderEngine::set_citys_blessing(uint8_t seat, bool enabled, uint64_t now_ms) {
+    if (seat >= kMaxSeats || counters_[seat].citys_blessing == enabled) {
+        return;
+    }
+    ensure_active_epoch();
+    const bool prev = counters_[seat].citys_blessing;
+    counters_[seat].citys_blessing = enabled;
+    counters_[seat].stamp = next_stamp(counters_[seat].stamp);
+    if (event_log_ != nullptr) {
+        event_log_->record_discrete(LogEventKind::CitysBlessing, seat, 0, prev ? 1 : 0, enabled ? 1 : 0, now_ms);
+    }
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::cycle_day_night(uint64_t now_ms) {
+    const DayNight next = (day_night_.state == DayNight::None)
+                              ? DayNight::Day
+                              : (day_night_.state == DayNight::Day ? DayNight::Night : DayNight::Day);
+    set_day_night(next, now_ms);
+}
 } // namespace core
