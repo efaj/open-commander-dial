@@ -104,5 +104,120 @@ std::string ws_accept_key(std::string_view client_key) {
     sha.finish(digest);
     return base64_encode(digest, 20);
 }
+
+void send_all(int fd, const void* data, size_t len) {
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    size_t sent = 0;
+    while (sent < len) {
+        const ssize_t n = send(fd, p + sent, len - sent, MSG_NOSIGNAL);
+        if (n <= 0) break;
+        sent += static_cast<size_t>(n);
+    }
+}
+
+bool parse_uint_query_param(std::string_view target, std::string_view key, uint32_t& out_val) {
+    const size_t qm = target.find('?');
+    if (qm == std::string_view::npos) {
+        return false;
+    }
+    std::string_view query = target.substr(qm + 1);
+    size_t pos = 0;
+    while (pos < query.size()) {
+        const size_t amp = query.find('&', pos);
+        const std::string_view kv = (amp == std::string_view::npos)
+                                        ? query.substr(pos)
+                                        : query.substr(pos, amp - pos);
+        if (kv.size() > key.size() + 1 && kv.rfind(key, 0) == 0 && kv[key.size()] == '=') {
+            std::string_view v = kv.substr(key.size() + 1);
+            if (v.empty() || v[0] < '0' || v[0] > '9') {
+                return false;
+            }
+            uint32_t acc = 0;
+            for (char ch : v) {
+                if (ch < '0' || ch > '9') break;
+                acc = acc * 10U + static_cast<uint32_t>(ch - '0');
+            }
+            out_val = acc;
+            return true;
+        }
+        if (amp == std::string_view::npos) break;
+        pos = amp + 1;
+    }
+    return false;
+}
+
+bool parse_pin_param(std::string_view target, uint16_t& out_pin) {
+    uint32_t acc = 0;
+    if (!parse_uint_query_param(target, "pin", acc)) {
+        return false;
+    }
+    out_pin = static_cast<uint16_t>(acc % 10000U);
+    return true;
+}
+
+char ascii_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+size_t find_ci(std::string_view hay, std::string_view needle) {
+    if (needle.empty() || hay.size() < needle.size()) {
+        return std::string_view::npos;
+    }
+    const size_t limit = hay.size() - needle.size();
+    for (size_t i = 0; i <= limit; ++i) {
+        size_t j = 0;
+        while (j < needle.size() && ascii_lower(hay[i + j]) == ascii_lower(needle[j])) {
+            ++j;
+        }
+        if (j == needle.size()) {
+            return i;
+        }
+    }
+    return std::string_view::npos;
+}
+
+void send_http_json(int fd, const char* body, size_t len) {
+    char hdr[256];
+    const int hlen = std::snprintf(
+        hdr, sizeof(hdr),
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-cache\r\n"
+        "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+        len);
+    send_all(fd, hdr, static_cast<size_t>(hlen));
+    if (len > 0) send_all(fd, body, len);
+}
+
+bool check_pin_or_forbid(int& fd, std::string_view target, const core::CommanderEngine& engine) {
+    uint16_t provided_pin = 0;
+    const bool has_pin = parse_pin_param(target, provided_pin);
+    if (engine.pod_id() != 0 && (!has_pin || provided_pin != engine.pod_id())) {
+        static constexpr char kForbidden[] =
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 18\r\n"
+            "Connection: close\r\n\r\n{\"error\":\"bad_pin\"}";
+        send_all(fd, kForbidden, sizeof(kForbidden) - 1);
+        close(fd);
+        fd = -1;
+        return false;
+    }
+    return true;
+}
+
+size_t parse_content_length(std::string_view headers) {
+    size_t content_len = 0;
+    const size_t cl_pos = find_ci(headers, "Content-Length:");
+    if (cl_pos == std::string_view::npos) return 0;
+    size_t vp = cl_pos + 15;
+    while (vp < headers.size() && headers[vp] == ' ') ++vp;
+    while (vp < headers.size() && headers[vp] >= '0' && headers[vp] <= '9') {
+        content_len = content_len * 10U + static_cast<size_t>(headers[vp] - '0');
+        ++vp;
+    }
+    return content_len;
+}
+
 } // namespace
+
+PosixWsServer::~PosixWsServer() {
+    stop();
+}
 } // namespace sim
