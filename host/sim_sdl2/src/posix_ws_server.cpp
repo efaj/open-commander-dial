@@ -220,4 +220,117 @@ size_t parse_content_length(std::string_view headers) {
 PosixWsServer::~PosixWsServer() {
     stop();
 }
+
+bool PosixWsServer::start(uint16_t port) {
+    stop();
+    port_ = port;
+    listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
+    if (listen_fd_ < 0) {
+        return false;
+    }
+    int reuse = 1;
+    setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    fcntl(listen_fd_, F_SETFL, fcntl(listen_fd_, F_GETFL, 0) | O_NONBLOCK);
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port_);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0 ||
+        listen(listen_fd_, 16) < 0) {
+        close(listen_fd_);
+        listen_fd_ = -1;
+        return false;
+    }
+    sockaddr_in bound{};
+    socklen_t blen = sizeof(bound);
+    if (getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&bound), &blen) == 0) {
+        port_ = ntohs(bound.sin_port);
+    }
+    return true;
+}
+
+void PosixWsServer::stop() {
+    for (auto& c : clients_) {
+        if (c.fd >= 0) close(c.fd);
+    }
+    clients_.clear();
+    if (listen_fd_ >= 0) {
+        close(listen_fd_);
+        listen_fd_ = -1;
+    }
+}
+
+void PosixWsServer::send_ws_text(int fd, const char* data, size_t len) {
+    uint8_t hdr[4]{};
+    size_t hlen = 0;
+    hdr[0] = 0x81U; // FIN + text frame
+    if (len < 126) {
+        hdr[1] = static_cast<uint8_t>(len);
+        hlen = 2;
+    } else {
+        hdr[1] = 126U;
+        hdr[2] = static_cast<uint8_t>((len >> 8) & 0xFFU);
+        hdr[3] = static_cast<uint8_t>(len & 0xFFU);
+        hlen = 4;
+    }
+    send_all(fd, hdr, hlen);
+    send_all(fd, data, len);
+}
+
+void PosixWsServer::send_ws_close(int fd, uint16_t code) {
+    uint8_t frame[4]{
+        0x88U, 0x02U,
+        static_cast<uint8_t>((code >> 8) & 0xFFU),
+        static_cast<uint8_t>(code & 0xFFU)
+    };
+    send_all(fd, frame, sizeof(frame));
+}
+
+void PosixWsServer::broadcast_state(const core::CommanderEngine& engine, uint64_t now_ms) {
+    if (listen_fd_ < 0 || clients_.empty()) {
+        return;
+    }
+    char json_buf[3072];
+    const size_t n = web::format_state_json(engine, now_ms, json_buf);
+    if (n == 0) return;
+
+    for (const auto& c : clients_) {
+        if (c.is_ws && c.authed && c.fd >= 0) {
+            send_ws_text(c.fd, json_buf, n);
+        }
+    }
+}
+
+void PosixWsServer::broadcast_logs(const core::CommanderEngine& engine) {
+    const core::GameEventLog* log = engine.event_log();
+    if (log == nullptr) {
+        return;
+    }
+    if (engine.game_epoch() != last_log_epoch_) {
+        last_log_epoch_ = engine.game_epoch();
+        last_log_id_ = 0;
+    }
+    const uint32_t head = log->head_id();
+    if (head == 0 || head <= last_log_id_) {
+        return;
+    }
+    uint32_t cur = std::max<uint32_t>(log->tail_id(), last_log_id_ + 1U);
+    char log_buf[web::kMaxWsLogJsonSize];
+    while (cur <= head) {
+        core::GameLogEntry entry{};
+        if (log->get_entry(cur, entry)) {
+            const size_t n = web::format_log_entry_ws_json(engine.game_epoch(), entry, log_buf);
+            if (n > 0 && listen_fd_ >= 0 && !clients_.empty()) {
+                for (const auto& c : clients_) {
+                    if (c.is_ws && c.authed && c.fd >= 0) {
+                        send_ws_text(c.fd, log_buf, n);
+                    }
+                }
+            }
+        }
+        last_log_id_ = cur;
+        ++cur;
+    }
+}
 } // namespace sim
