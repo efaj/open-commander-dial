@@ -76,4 +76,91 @@ void FileNvsStore::load_from_disk() {
     }
     std::fclose(f);
 }
+
+bool FileNvsStore::flush_to_disk() const {
+    if (in_memory_ || path_[0] == '\0') {
+        return true;
+    }
+    FILE* f = std::fopen(path_, "wb");
+    if (f == nullptr) {
+        return false;
+    }
+    const uint16_t blen = static_cast<uint16_t>(std::min<size_t>(owner_blob_.size(), 2048U));
+    const uint16_t wlen = static_cast<uint16_t>(std::min<size_t>(wifi_blob_.size(), 2048U));
+    const uint8_t hdr[10] = {
+        static_cast<uint8_t>(kSimNvsMagic & 0xFFU),
+        static_cast<uint8_t>((kSimNvsMagic >> 8) & 0xFFU),
+        static_cast<uint8_t>((kSimNvsMagic >> 16) & 0xFFU),
+        static_cast<uint8_t>((kSimNvsMagic >> 24) & 0xFFU),
+        static_cast<uint8_t>(has_pin_ ? 1U : 0U),
+        0U,
+        static_cast<uint8_t>(pin_ & 0xFFU),
+        static_cast<uint8_t>((pin_ >> 8) & 0xFFU),
+        static_cast<uint8_t>(blen & 0xFFU),
+        static_cast<uint8_t>((blen >> 8) & 0xFFU)
+    };
+    bool ok = (std::fwrite(hdr, 1, sizeof(hdr), f) == sizeof(hdr));
+    if (ok && blen > 0) {
+        ok = (std::fwrite(owner_blob_.data(), 1, blen, f) == blen);
+    }
+    const uint8_t wlen_le[2] = {
+        static_cast<uint8_t>(wlen & 0xFFU),
+        static_cast<uint8_t>((wlen >> 8) & 0xFFU)
+    };
+    if (ok) {
+        ok = (std::fwrite(wlen_le, 1, sizeof(wlen_le), f) == sizeof(wlen_le));
+    }
+    if (ok && wlen > 0) {
+        ok = (std::fwrite(wifi_blob_.data(), 1, wlen, f) == wlen);
+    }
+    std::fclose(f);
+    return ok;
+}
+
+bool FileNvsStore::load_pod_pin(uint16_t& out_pin) {
+    load_from_disk();
+    if (!has_pin_) {
+        return false;
+    }
+    out_pin = pin_;
+    return true;
+}
+
+bool FileNvsStore::save_pod_pin(uint16_t pin) {
+    load_from_disk();
+    has_pin_ = true;
+    pin_ = static_cast<uint16_t>(pin % 10000U);
+    return flush_to_disk();
+}
+
+bool FileNvsStore::load_owner_blob(std::span<uint8_t> out_buf, size_t& out_len) {
+    out_len = 0;
+    load_from_disk();
+    if (owner_blob_.empty() || out_buf.size() < owner_blob_.size()) {
+        return false;
+    }
+    std::memcpy(out_buf.data(), owner_blob_.data(), owner_blob_.size());
+    out_len = owner_blob_.size();
+    return true;
+}
+
+bool FileNvsStore::save_owner_blob(std::span<const uint8_t> blob) {
+    if (blob.size() > 2048U) {
+        return false;
+    }
+    load_from_disk();
+    owner_blob_.assign(blob.begin(), blob.end());
+    return flush_to_disk();
+}
+
+bool FileNvsStore::load_wifi_blob(std::span<uint8_t> out_buf, size_t& out_len) {
+    out_len = 0;
+    load_from_disk();
+    if (wifi_blob_.empty() || out_buf.size() < wifi_blob_.size()) {
+        return false;
+    }
+    std::memcpy(out_buf.data(), wifi_blob_.data(), wifi_blob_.size());
+    out_len = wifi_blob_.size();
+    return true;
+}
 } // namespace sim
