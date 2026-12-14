@@ -586,4 +586,119 @@ bool PosixWsServer::handle_http_client(Client& c, core::CommanderEngine& engine,
     c.fd = -1;
     return false;
 }
+
+bool PosixWsServer::handle_ws_frames(Client& c, core::CommanderEngine& engine, uint64_t now_ms) {
+    bool mutated = false;
+    while (c.rx_buf.size() >= 2) {
+        const uint8_t b0 = c.rx_buf[0];
+        const uint8_t b1 = c.rx_buf[1];
+        const uint8_t opcode = b0 & 0x0FU;
+        const bool masked = (b1 & 0x80U) != 0U;
+        uint64_t plen = b1 & 0x7FU;
+        size_t pos = 2;
+
+        if (plen == 126) {
+            if (c.rx_buf.size() < 4) break;
+            plen = (static_cast<uint64_t>(c.rx_buf[2]) << 8) | c.rx_buf[3];
+            pos = 4;
+        } else if (plen == 127) {
+            if (c.rx_buf.size() < 10) break;
+            plen = 0;
+            for (int i = 0; i < 8; ++i) {
+                plen = (plen << 8) | c.rx_buf[2 + i];
+            }
+            pos = 10;
+        }
+        const size_t mask_bytes = masked ? 4 : 0;
+        if (c.rx_buf.size() < pos + mask_bytes + plen) {
+            break;
+        }
+
+        uint8_t mask[4]{};
+        if (masked) {
+            std::memcpy(mask, &c.rx_buf[pos], 4);
+            pos += 4;
+        }
+
+        if (opcode == 0x8U) { // Close
+            send_ws_close(c.fd, 1000);
+            close(c.fd);
+            c.fd = -1;
+            return mutated;
+        }
+        if (opcode == 0x9U) { // Ping -> Pong
+            uint8_t pong[2]{0x8AU, 0x00U};
+            send_all(c.fd, pong, 2);
+        } else if (opcode == 0x1U && plen > 0 && plen < 1024) {
+            std::string payload(static_cast<size_t>(plen), '\0');
+            for (size_t i = 0; i < static_cast<size_t>(plen); ++i) {
+                payload[i] = static_cast<char>(c.rx_buf[pos + i] ^ (masked ? mask[i % 4] : 0));
+            }
+            if (c.authed && web::apply_phone_intent_json(engine, payload, now_ms)) {
+                mutated = true;
+            }
+        }
+        c.rx_buf.erase(c.rx_buf.begin(), c.rx_buf.begin() + static_cast<ptrdiff_t>(pos + plen));
+    }
+    return mutated;
+}
+
+bool PosixWsServer::poll_once(core::CommanderEngine& engine, const hal::BoardCapabilities& caps, uint64_t now_ms) {
+    if (listen_fd_ < 0) {
+        return false;
+    }
+
+    // Accept new connections
+    for (int a = 0; a < 8; ++a) {
+        const int cfd = accept(listen_fd_, nullptr, nullptr);
+        if (cfd < 0) break;
+        fcntl(cfd, F_SETFL, fcntl(cfd, F_GETFL, 0) | O_NONBLOCK);
+        clients_.push_back(Client{cfd, false, false, {}});
+    }
+
+    if (clients_.empty()) {
+        return false;
+    }
+
+    std::vector<pollfd> fds;
+    fds.reserve(clients_.size());
+    for (const auto& c : clients_) {
+        fds.push_back(pollfd{c.fd, POLLIN, 0});
+    }
+
+    const int rc = poll(fds.data(), static_cast<nfds_t>(fds.size()), 0);
+    bool mutated = false;
+    if (rc > 0) {
+        for (size_t i = 0; i < clients_.size(); ++i) {
+            if ((fds[i].revents & (POLLIN | POLLERR | POLLHUP)) == 0) {
+                continue;
+            }
+            Client& c = clients_[i];
+            uint8_t tmp[1024];
+            const ssize_t n = recv(c.fd, tmp, sizeof(tmp), 0);
+            if (n <= 0) {
+                close(c.fd);
+                c.fd = -1;
+                continue;
+            }
+            c.rx_buf.insert(c.rx_buf.end(), tmp, tmp + n);
+            if (!c.is_ws) {
+                mutated |= handle_http_client(c, engine, caps, now_ms);
+            } else {
+                mutated |= handle_ws_frames(c, engine, now_ms);
+            }
+        }
+    }
+
+    for (size_t i = 0; i < clients_.size();) {
+        if (clients_[i].fd < 0) {
+            clients_[i] = std::move(clients_.back());
+            clients_.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    return mutated;
+}
+
 } // namespace sim
