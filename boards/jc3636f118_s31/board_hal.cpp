@@ -389,4 +389,54 @@ INvsStore& board_nvs() {
     static EspNvsStore nvs;
     return nvs;
 }
+
+bool board_init_lvgl_display() {
+    spi_bus_config_t buscfg{};
+    buscfg.sclk_io_num = kLcdClk;
+    buscfg.data0_io_num = kLcdD0;
+    buscfg.data1_io_num = kLcdD1;
+    buscfg.data2_io_num = kLcdD2;
+    buscfg.data3_io_num = kLcdD3;
+    buscfg.max_transfer_sz = 360 * 40 * sizeof(uint16_t);
+    (void)spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO);
+
+    esp_lcd_panel_io_handle_t io = nullptr;
+    esp_lcd_panel_io_spi_config_t io_cfg{};
+    io_cfg.cs_gpio_num = kLcdCs;
+    io_cfg.dc_gpio_num = GPIO_NUM_NC;
+    io_cfg.spi_mode = 0;
+    io_cfg.pclk_hz = 40 * 1000 * 1000;
+    io_cfg.trans_queue_depth = 10;
+    io_cfg.lcd_cmd_bits = 32;
+    io_cfg.lcd_param_bits = 8;
+    io_cfg.flags.quad_mode = true;
+    if (esp_lcd_new_panel_io_spi(SPI2_HOST, &io_cfg, &io) == ESP_OK) {
+        st77916_vendor_config_t vendor_cfg{};
+        vendor_cfg.flags.use_qspi_interface = 1;
+        esp_lcd_panel_dev_config_t pcfg{};
+        pcfg.reset_gpio_num = kLcdRst;
+        pcfg.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
+        pcfg.bits_per_pixel = 16;
+        pcfg.vendor_config = &vendor_cfg;
+        if (esp_lcd_new_panel_st77916(io, &pcfg, &g_panel) == ESP_OK && g_panel != nullptr) {
+            esp_lcd_panel_reset(g_panel);
+            esp_lcd_panel_init(g_panel);
+            esp_lcd_panel_disp_on_off(g_panel, true);
+        }
+    }
+
+    gpio_set_direction(kLcdBl, GPIO_MODE_OUTPUT);
+    gpio_set_level(kLcdBl, 1);
+
+    lv_display_t* disp = lv_display_create(360, 360);
+    lv_display_set_flush_cb(disp, lvgl_flush_cb);
+    const size_t buf_bytes = 360U * 60U * sizeof(uint16_t);
+    void* buf1 = heap_caps_malloc(buf_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    void* buf2 = heap_caps_malloc(buf_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buf1 == nullptr) buf1 = heap_caps_malloc(360U * 20U * sizeof(uint16_t), MALLOC_CAP_DMA);
+    lv_display_set_buffers(disp, buf1, buf2, buf_bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    ESP_LOGI(kTag, "ST77916 360x360 display ready");
+    return true;
+}
+
 } // namespace hal
