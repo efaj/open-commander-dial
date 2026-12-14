@@ -1335,4 +1335,90 @@ void CommanderUi::handle_touch_long_press(int32_t x, int32_t y, uint64_t now_ms)
         }
     }
 }
+
+bool CommanderUi::handle_rng_overlay_input(const hal::InputSnapshot& in, int32_t tx, int32_t ty,
+                                           uint64_t now_ms) {
+    if (!rng_overlay_active_) {
+        return false;
+    }
+    if (in.encoder_delta != 0) {
+        rng_overlay_active_ = false;
+        rng_touch_down_ = false;
+        last_activity_ms_ = now_ms;
+        emit_haptic(hal::HapticEffect::TickLight);
+        return true;
+    }
+    if (in.button_pressed && !prev_button_pressed_) {
+        prev_button_pressed_ = true;
+        rng_overlay_active_ = false;
+        rng_touch_down_ = false;
+        last_activity_ms_ = now_ms;
+        emit_haptic(hal::HapticEffect::TickLight);
+        return true;
+    }
+    prev_button_pressed_ = in.button_pressed;
+
+    if (rng_wait_release_) {
+        if (!in.touch_pressed) {
+            rng_wait_release_ = false;
+        }
+        return true;
+    }
+    if (in.touch_pressed) {
+        if (!rng_touch_down_) {
+            rng_touch_down_ = true;
+            rng_press_x_ = tx;
+            rng_press_y_ = ty;
+        }
+    } else if (rng_touch_down_) {
+        rng_touch_down_ = false;
+        touch_state_ = TouchGestureState::Idle;
+        last_activity_ms_ = now_ms;
+        if (point_in_obj(rng_again_btn_, rng_press_x_, rng_press_y_)) {
+            const core::RngKind again_kind = engine_->table_rng().kind;
+            if (again_kind != core::RngKind::None) {
+                engine_->trigger_rng(engine_->home_seat(), again_kind,
+                                     static_cast<uint32_t>(now_ms ^ 0xA9A1A9A1ULL), now_ms);
+                last_seen_rng_stamp_ = engine_->table_rng().stamp;
+                open_rng_overlay(now_ms, false);
+                emit_haptic(hal::HapticEffect::TickLight);
+            }
+        } else {
+            rng_overlay_active_ = false;
+            emit_haptic(hal::HapticEffect::TickLight);
+        }
+    }
+    return true;
+}
+
+void CommanderUi::handle_bezel_button(const hal::InputSnapshot& in, uint64_t now_ms) {
+    if (in.button_pressed && !prev_button_pressed_) {
+        last_activity_ms_ = now_ms;
+        if (mode_ == ScreenMode::Counters) {
+            switch (selected_counter_) {
+                case core::FieldKind::Poison: selected_counter_ = core::FieldKind::Energy; break;
+                case core::FieldKind::Energy: selected_counter_ = core::FieldKind::Experience; break;
+                case core::FieldKind::Experience: selected_counter_ = core::FieldKind::TaxPrimary; break;
+                case core::FieldKind::TaxPrimary:
+                    ctr_page_ = 1;
+                    selected_counter_ = core::FieldKind::Rad;
+                    break;
+                case core::FieldKind::Rad: selected_counter_ = core::FieldKind::Storm; break;
+                case core::FieldKind::Storm: selected_counter_ = core::FieldKind::RingTier; break;
+                case core::FieldKind::RingTier: selected_counter_ = core::FieldKind::TaxPartner; break;
+                case core::FieldKind::TaxPartner: selected_counter_ = core::FieldKind::Speed; break;
+                default:
+                    ctr_page_ = 0;
+                    selected_counter_ = core::FieldKind::Poison;
+                    break;
+            }
+            sync_focus_hint();
+        } else if (mode_ != ScreenMode::MainLife || editing_seat_ != engine_->home_seat()) {
+            editing_seat_ = engine_->home_seat();
+            set_screen_mode(ScreenMode::MainLife, now_ms);
+        }
+        hal_->play_haptic(hal::HapticEffect::TickLight);
+    }
+    prev_button_pressed_ = in.button_pressed;
+}
 } // namespace ui
