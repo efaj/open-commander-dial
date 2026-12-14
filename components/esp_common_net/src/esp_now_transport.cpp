@@ -192,4 +192,126 @@ bool EspNowTransport::lock_channel(uint8_t channel) {
     channel_locked_ = true;
     return hop_channel(channel);
 }
+
+bool EspNowTransport::reconfigure_offline_channel(uint8_t channel) {
+    const uint8_t target = std::clamp<uint8_t>(channel, 1, 13);
+    if (!initialized_) {
+        channel_ = target;
+        return false;
+    }
+    if (channel_ == target) {
+        return true;
+    }
+    if (mode_ != WifiModeKind::OfflineSoftApCh6) {
+        return hop_channel(target);
+    }
+    channel_ = target;
+#if defined(CONFIG_SOC_WIFI_SUPPORTED) && CONFIG_SOC_WIFI_SUPPORTED
+    wifi_config_t ap_cfg{};
+    if (esp_wifi_get_config(WIFI_IF_AP, &ap_cfg) == ESP_OK) {
+        ap_cfg.ap.channel = channel_;
+        (void)esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+    }
+    const esp_err_t rc = esp_wifi_set_channel(channel_, WIFI_SECOND_CHAN_NONE);
+    ESP_LOGI(kTag, "Reconfigured SoftAP/ESP-NOW offline channel -> %u", channel_);
+    return rc == ESP_OK;
+#else
+    return true;
+#endif
+}
+
+bool EspNowTransport::connect_sta_for_ota(const char* ssid, const char* password, uint32_t timeout_ms) {
+#if defined(CONFIG_SOC_WIFI_SUPPORTED) && CONFIG_SOC_WIFI_SUPPORTED
+    if (!initialized_ || ssid == nullptr || ssid[0] == '\0') {
+        return false;
+    }
+    esp_netif_t* sta = static_cast<esp_netif_t*>(sta_netif_);
+    if (sta == nullptr) {
+        sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    }
+    if (sta == nullptr) {
+        return false;
+    }
+    esp_netif_ip_info_t info{};
+    if (esp_netif_get_ip_info(sta, &info) == ESP_OK && info.ip.addr != 0) {
+        return true;
+    }
+
+    wifi_config_t sta_cfg{};
+    std::snprintf(reinterpret_cast<char*>(sta_cfg.sta.ssid), sizeof(sta_cfg.sta.ssid), "%s", ssid);
+    if (password != nullptr) {
+        std::snprintf(reinterpret_cast<char*>(sta_cfg.sta.password), sizeof(sta_cfg.sta.password), "%s", password);
+    }
+    if (esp_wifi_set_config(WIFI_IF_STA, &sta_cfg) != ESP_OK) {
+        return false;
+    }
+    (void)esp_wifi_connect();
+
+    const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
+    while (xTaskGetTickCount() < deadline) {
+        if (esp_netif_get_ip_info(sta, &info) == ESP_OK && info.ip.addr != 0) {
+            ESP_LOGI(kTag, "STA connected for OTA: " IPSTR, IP2STR(&info.ip));
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return false;
+#else
+    (void)ssid;
+    (void)password;
+    (void)timeout_ms;
+    return false;
+#endif
+}
+
+bool EspNowTransport::broadcast(std::span<const uint8_t> packet) {
+    if (!initialized_ || packet.empty() || packet.size() > wire::kMaxWirePacketSize) {
+        return false;
+    }
+#if defined(CONFIG_SOC_WIFI_SUPPORTED) && CONFIG_SOC_WIFI_SUPPORTED
+    return esp_now_send(kBroadcastMac, packet.data(), packet.size()) == ESP_OK;
+#else
+    return false;
+#endif
+}
+
+size_t EspNowTransport::poll_receive(std::span<uint8_t> out_buf, uint8_t out_mac[6]) {
+    if (g_rx_queue == nullptr || out_buf.empty()) {
+        return 0;
+    }
+    RxFrame frame{};
+    if (xQueueReceive(g_rx_queue, &frame, 0) != pdTRUE) {
+        return 0;
+    }
+    const size_t copy_len = std::min<size_t>(frame.len, out_buf.size());
+    std::memcpy(out_buf.data(), frame.data, copy_len);
+    std::memcpy(out_mac, frame.mac, 6);
+    return copy_len;
+}
+
+void EspNowTransport::get_local_ip_str(char* out, size_t max_len) const {
+    if (out == nullptr || max_len == 0) return;
+#if defined(CONFIG_SOC_WIFI_SUPPORTED) && CONFIG_SOC_WIFI_SUPPORTED
+    esp_netif_t* netif = (mode_ == WifiModeKind::LanStationScan)
+                             ? static_cast<esp_netif_t*>(sta_netif_)
+                             : static_cast<esp_netif_t*>(ap_netif_);
+    if (netif == nullptr) {
+        netif = esp_netif_get_handle_from_ifkey(
+            mode_ == WifiModeKind::LanStationScan ? "WIFI_STA_DEF" : "WIFI_AP_DEF");
+    }
+    if (netif != nullptr) {
+        esp_netif_ip_info_t info{};
+        if (esp_netif_get_ip_info(netif, &info) == ESP_OK && info.ip.addr != 0) {
+            std::snprintf(out, max_len, IPSTR, IP2STR(&info.ip));
+            return;
+        }
+    }
+#endif
+    std::snprintf(out, max_len, "%s", local_ip_);
+}
+
+bool EspNowTransport::consume_ip_changed() {
+    return ip_changed_.exchange(false, std::memory_order_acq_rel);
+}
+
 } // namespace esp_net
