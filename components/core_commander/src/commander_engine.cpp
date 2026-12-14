@@ -1139,4 +1139,96 @@ void CommanderEngine::update_peer_presence(uint32_t peer_id, uint8_t seat, uint8
     peers_[idx].focus_seat = focus_seat;
     peers_[idx].focus_field = focus_field;
 }
+
+uint8_t CommanderEngine::assign_or_find_lease(uint32_t peer_id, uint8_t home_seat, uint64_t now_ms) {
+    for (uint8_t i = 0; i < kMaxWriters; ++i) {
+        if (slot_leases_[i] == peer_id) {
+            if (home_seat < kMaxSeats) {
+                slot_home_seat_[i] = home_seat;
+            }
+            return i;
+        }
+    }
+    // Prefer slots 1..7 for peers (slot 0 reserved for initial Host)
+    for (uint8_t i = 1; i < kMaxWriters; ++i) {
+        if (slot_leases_[i] == 0) {
+            slot_leases_[i] = peer_id;
+            slot_home_seat_[i] = (home_seat < kMaxSeats) ? home_seat : kNoSeat;
+            return i;
+        }
+    }
+    // Evict stale leased peer if all 8 slots occupied
+    uint8_t evict_slot = 1;
+    uint64_t oldest_seen = UINT64_MAX;
+    for (uint8_t i = 1; i < kMaxWriters; ++i) {
+        uint64_t seen = 0;
+        for (uint8_t p = 0; p < kMaxWriters; ++p) {
+            if (peers_[p].node_id == slot_leases_[i]) {
+                seen = peers_[p].last_seen_ms;
+                break;
+            }
+        }
+        if (seen < oldest_seen) {
+            oldest_seen = seen;
+            evict_slot = i;
+        }
+    }
+    if ((now_ms - oldest_seen) > 10000ULL) {
+        slot_leases_[evict_slot] = peer_id;
+        slot_home_seat_[evict_slot] = (home_seat < kMaxSeats) ? home_seat : kNoSeat;
+        return evict_slot;
+    }
+    return static_cast<uint8_t>(1U + (peer_id % (kMaxWriters - 1U)));
+}
+
+void CommanderEngine::maybe_failover_host(uint64_t now_ms) {
+    if (is_host_) {
+        return;
+    }
+    if (now_ms - host_last_seen_ms_ <= kHostTimeoutMs) {
+        return;
+    }
+    // Determine lowest active node_id among known peers (plus ourselves)
+    uint32_t lowest_id = node_id_;
+    for (uint8_t i = 0; i < kMaxWriters; ++i) {
+        const PeerPresence& p = peers_[i];
+        if (p.node_id == 0 || p.node_id == node_id_) {
+            continue;
+        }
+        // Exclude the dropped Host if it hasn't been seen recently
+        if ((now_ms - p.last_seen_ms) <= kHostTimeoutMs && p.node_id < lowest_id) {
+            lowest_id = p.node_id;
+        }
+    }
+    if (lowest_id == node_id_) {
+        is_host_ = true;
+        host_last_seen_ms_ = now_ms;
+        // Sticky failover: preserve all existing slot_leases_[0..7], only claim a slot if unleased
+        bool found_self = false;
+        for (uint8_t i = 0; i < kMaxWriters; ++i) {
+            if (slot_leases_[i] == node_id_) {
+                writer_slot_ = i;
+                slot_home_seat_[i] = home_seat_;
+                found_self = true;
+                break;
+            }
+        }
+        if (!found_self) {
+            slot_leases_[0] = node_id_;
+            slot_home_seat_[0] = home_seat_;
+            writer_slot_ = 0;
+        }
+        dirty_sync_ = true;
+    }
+}
+
+uint8_t CommanderEngine::seat_presence_mask() const {
+    uint8_t mask = static_cast<uint8_t>(1U << home_seat_);
+    for (uint8_t i = 0; i < kMaxWriters; ++i) {
+        if (slot_leases_[i] != 0 && slot_home_seat_[i] < kMaxSeats) {
+            mask = static_cast<uint8_t>(mask | (1U << slot_home_seat_[i]));
+        }
+    }
+    return mask;
+}
 } // namespace core
