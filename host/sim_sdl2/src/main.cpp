@@ -429,3 +429,98 @@ void run_sim_loop(SimLoopCtx& ctx, uint64_t t0) {
 }
 
 } // namespace
+
+int main(int argc, char** argv) {
+    SimCliOpts opt = parse_cli_args(argc, argv);
+    const bool headless = (opt.headless_dump_path != nullptr || opt.state_dump_path != nullptr);
+
+    sim::FileNvsStore nvs = (opt.nvs_file_arg != nullptr)
+                                ? sim::FileNvsStore(opt.nvs_file_arg)
+                                : (headless ? sim::FileNvsStore::in_memory() : sim::FileNvsStore(opt.seat));
+    if (!opt.pin_explicit) {
+        uint16_t loaded = 0;
+        if (nvs.load_pod_pin(loaded)) opt.pin = loaded;
+    }
+
+    sim::SdlBoardHal hal(opt.res, opt.has_encoder, opt.has_psram, opt.has_button, headless);
+    sim::UdpPeerTransport transport(opt.udp_port);
+    if (!transport.init()) {
+        std::fprintf(stderr, "Failed to initialize UDP multicast transport on port %u\n", opt.udp_port);
+        return 1;
+    }
+
+    const uint64_t t0 = steady_now_ms();
+    const uint32_t node_id = 0x53494D00U | static_cast<uint32_t>(opt.seat + 1U);
+
+    core::GameEventLog event_log;
+    core::CommanderEngine engine;
+    engine.attach_event_log(&event_log);
+    engine.attach_nvs(&nvs);
+    engine.init(node_id, opt.seat, opt.pin, opt.is_host, t0);
+    hal.set_battery_trim_mv(engine.owner_config().hw.adc_trim_mv);
+
+    wire::MatchRecoveryController recovery;
+    const bool probe_started = (!headless) && recovery.begin_boot_probe(engine, &nvs, opt.is_host, t0);
+    apply_demo_options(opt, engine, t0);
+
+    std::vector<uint16_t> draw_buf1;
+    std::vector<uint16_t> draw_buf2;
+    init_lvgl_display(opt.res, hal.capabilities().has_psram, draw_buf1, draw_buf2);
+
+    core::WifiOtaConfig wifi_cfg{};
+    std::snprintf(wifi_cfg.manifest_url, sizeof(wifi_cfg.manifest_url), "%s", OPEN_DIAL_DEFAULT_OTA_MANIFEST_URL);
+    {
+        uint8_t wblob[core::kWifiOtaBlobSize]{};
+        size_t wlen = 0;
+        if (nvs.load_wifi_blob(wblob, wlen)) {
+            core::WifiOtaConfig loaded{};
+            if (core::decode_wifi_ota_blob({wblob, wlen}, loaded)) wifi_cfg = loaded;
+        }
+    }
+    if (opt.ota_manifest_arg != nullptr && opt.ota_manifest_arg[0] != '\0') {
+        std::snprintf(wifi_cfg.manifest_url, sizeof(wifi_cfg.manifest_url), "%s", opt.ota_manifest_arg);
+    }
+    core::OtaManifestResult ota_manifest{};
+    core::OtaStatusSnapshot ota_status{};
+    std::snprintf(ota_status.current_version, sizeof(ota_status.current_version), "%s", OPEN_DIAL_VERSION_STRING);
+
+    ui::CommanderUi ui;
+    ui.init(hal, engine, &nvs, t0);
+    ui.set_ota_status(ota_status);
+
+    sim::PosixWsServer ws_server;
+    ws_server.configure_ota(&nvs, &wifi_cfg, &ota_status, "valid");
+    ws_server.configure_hal(&hal, transport.current_channel(), 0);
+    const std::string advertise_ip = (opt.advertise_ip_arg != nullptr && opt.advertise_ip_arg[0] != '\0')
+                                         ? std::string(opt.advertise_ip_arg)
+                                         : sim::resolve_lan_ipv4();
+    char join_url[96];
+    if (engine.is_host() && (!headless || opt.ws_server_explicit)) {
+        if (!ws_server.start(opt.http_port)) {
+            std::fprintf(stderr, "Warning: failed to bind HTTP/WS server on port %u\n", opt.http_port);
+        } else {
+            log_qr_url(ws_server, advertise_ip, engine.pod_id());
+        }
+    }
+    std::snprintf(join_url, sizeof(join_url), "http://%s:%u/",
+                  advertise_ip.c_str(), ws_server.is_running() ? ws_server.bound_port() : opt.http_port);
+    ui.set_join_url(join_url);
+
+    if (opt.initial_screen != ui::ScreenMode::MainLife) {
+        ui.set_screen_mode(opt.initial_screen, t0);
+        if (opt.initial_pin_edit) ui.start_pin_edit(t0);
+        if (opt.initial_ctr_page != 0) ui.set_counter_page(opt.initial_ctr_page, t0);
+    }
+    if (opt.demo_rng != core::RngKind::None) engine.trigger_rng(opt.seat, opt.demo_rng, 0xCAFE1234U, t0);
+
+    if (!opt.is_host || probe_started) {
+        uint8_t hbuf[wire::kMaxWirePacketSize];
+        const size_t hlen = wire::encode_hello(engine.export_hello(opt.has_encoder ? 0x01 : 0x00), hbuf);
+        if (hlen > 0) transport.broadcast({hbuf, hlen});
+    }
+
+    SimLoopCtx ctx{opt, hal, nvs, transport, engine, recovery, ui, ws_server,
+                   wifi_cfg, ota_manifest, ota_status, advertise_ip, headless};
+    run_sim_loop(ctx, t0);
+    return dump_headless_outputs(opt, hal, engine);
+}
