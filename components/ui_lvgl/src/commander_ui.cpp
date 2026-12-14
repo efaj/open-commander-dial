@@ -690,4 +690,94 @@ void CommanderUi::build_alert_and_overlay_widgets() {
     lv_obj_set_style_text_color(rng_again_lbl_, lv_color_hex(0xF8FAFCU), 0);
     lv_obj_center(rng_again_lbl_);
 }
+
+void CommanderUi::build_widgets() {
+    root_ = (disp_ != nullptr) ? lv_display_get_screen_active(disp_) : lv_screen_active();
+    lv_obj_set_style_bg_color(root_, lv_color_hex(kBgColor), 0);
+    lv_obj_set_style_bg_opa(root_, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(root_, LV_OBJ_FLAG_SCROLLABLE);
+
+    // Procedural theme & ambient turn pulse background canvas (behind all widgets)
+    theme_bg_obj_ = lv_obj_create(root_);
+    lv_obj_set_size(theme_bg_obj_, dia_, dia_);
+    lv_obj_center(theme_bg_obj_);
+    lv_obj_set_style_bg_opa(theme_bg_obj_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(theme_bg_obj_, 0, 0);
+    lv_obj_set_style_pad_all(theme_bg_obj_, 0, 0);
+    lv_obj_remove_flag(theme_bg_obj_, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+    lv_obj_set_user_data(theme_bg_obj_, &theme_bg_spec_);
+    lv_obj_add_event_cb(theme_bg_obj_, draw_theme_bg_event_cb, LV_EVENT_DRAW_MAIN, nullptr);
+
+    // High-contrast proxy-edit ring inside opponent arc zone
+    proxy_ring_ = lv_obj_create(root_);
+    const int32_t ring_sz = px_from_pct(dia_, 78.0f);
+    lv_obj_set_size(proxy_ring_, ring_sz, ring_sz);
+    lv_obj_center(proxy_ring_);
+    lv_obj_set_style_bg_opa(proxy_ring_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(proxy_ring_, std::max<int32_t>(2, px_from_pct(dia_, 1.2f)), 0);
+    lv_obj_set_style_radius(proxy_ring_, LV_RADIUS_CIRCLE, 0);
+    lv_obj_remove_flag(proxy_ring_, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+    lv_obj_add_flag(proxy_ring_, LV_OBJ_FLAG_HIDDEN);
+
+    build_opponent_arc_widgets();
+    build_main_hub_widgets();
+    build_subview_modal_widgets();
+    build_alert_and_overlay_widgets();
+}
+
+void CommanderUi::sync_focus_hint() {
+    switch (mode_) {
+        case ScreenMode::MainLife:
+            engine_->set_local_focus(editing_seat_, core::FieldKind::Life);
+            break;
+        case ScreenMode::CmdrDamage:
+            engine_->set_local_focus(editing_seat_,
+                cmdr_partner_slot_ ? core::FieldKind::CmdPartner : core::FieldKind::CmdPrimary);
+            break;
+        case ScreenMode::Counters:
+            engine_->set_local_focus(editing_seat_, selected_counter_);
+            break;
+        case ScreenMode::TurnDice:
+            engine_->set_local_focus(engine_->turn().active_seat, core::FieldKind::Turn);
+            break;
+        case ScreenMode::PodQr:
+        case ScreenMode::DeckSelect:
+        case ScreenMode::OwnerSettings:
+        case ScreenMode::NewGame:
+        case ScreenMode::OtaUpdate:
+        case ScreenMode::Diagnostics:
+        case ScreenMode::ResumeMatch:
+            engine_->set_local_focus(editing_seat_, core::FieldKind::None);
+            break;
+    }
+}
+
+namespace {
+constexpr char kCharWheel[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- ";
+constexpr uint8_t kCharWheelLen = static_cast<uint8_t>(sizeof(kCharWheel) - 1);
+
+int8_t step_deck_cursor(const core::DeviceOwnerConfig& cfg, int8_t cur, int16_t dir) {
+    const int step = (dir >= 0) ? 1 : -1;
+    int idx = cur;
+    for (int tries = 0; tries < 8; ++tries) {
+        idx += step;
+        if (idx > static_cast<int>(core::kMaxDeckPresets) - 1) idx = -1;
+        if (idx < -1) idx = static_cast<int>(core::kMaxDeckPresets) - 1;
+        if (idx == -1 || cfg.decks[idx].used) {
+            return static_cast<int8_t>(idx);
+        }
+    }
+    return -1;
+}
+} // namespace
+
+void CommanderUi::open_rng_overlay(uint64_t now_ms, bool touch_was_down) {
+    rng_overlay_active_ = true;
+    rng_overlay_start_ms_ = now_ms;
+    rng_settled_ = false;
+    rng_last_tumble_step_ = 0xFF;
+    rng_wait_release_ = touch_was_down;
+    rng_touch_down_ = false;
+    last_activity_ms_ = now_ms;
+}
 } // namespace ui
