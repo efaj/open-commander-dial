@@ -1574,4 +1574,110 @@ void CommanderEngine::refresh_max_observed_seq() {
         }
     }
 }
+
+bool CommanderEngine::apply_remote_sync(const StateSnapshot& remote, uint64_t now_ms) {
+    if (remote.pod_id != pod_id_ || remote.sender_node_id == node_id_) {
+        return false;
+    }
+
+    update_peer_presence(remote.sender_node_id, kNoSeat, remote.focus_seat, remote.focus_field, now_ms);
+    if (remote.sender_is_host) {
+        host_last_seen_ms_ = now_ms;
+        if (is_host_ && remote.sender_node_id < node_id_) {
+            is_host_ = false;
+        }
+    }
+    if (is_host_ && remote.sender_node_id != 0) {
+        assign_or_find_lease(remote.sender_node_id, kNoSeat, now_ms);
+    }
+
+    if (remote.game_epoch < game_epoch_) {
+        return false;
+    }
+
+    bool changed = false;
+    if (remote.game_epoch > game_epoch_) {
+        adopt_remote_epoch(remote, now_ms);
+        changed = true;
+    } else {
+        RemoteSyncBaseline prev{};
+        prev.prev_monarch = monarch_.seat;
+        prev.prev_init = initiative_.seat;
+        prev.prev_turn = turn_;
+        prev.prev_turn_elapsed_sec = live_turn_elapsed_sec(now_ms);
+        prev.prev_storm = storm_.count;
+        prev.prev_dn = day_night_.state;
+        prev.prev_rng = rng_;
+        for (uint8_t i = 0; i < kMaxSeats; ++i) {
+            prev.prev_ko[i] = counters_[i].is_ko;
+        }
+        const bool track_log = (event_log_ != nullptr);
+        if (track_log) {
+            for (uint8_t i = 0; i < kMaxSeats; ++i) {
+                prev.prev_life[i] = life_[i].value;
+                prev.prev_ctr[i] = counters_[i];
+                for (uint8_t j = 0; j < kMaxSeats; ++j) {
+                    prev.prev_cmd[i][j] = cmd_dmg_[i][j];
+                }
+            }
+        }
+
+        bool cfg_u = false, mon_u = false, init_u = false, turn_u = false;
+        bool storm_u = false, dn_u = false, rng_u = false;
+        changed |= merge_remote_table_registers(remote, now_ms, cfg_u, mon_u, init_u, turn_u, storm_u, dn_u, rng_u);
+        changed |= merge_remote_seat_registers(remote, now_ms, cfg_u, prev.prev_ko);
+
+        if (track_log) {
+            log_remote_coalesced_diffs(prev, turn_u, storm_u, now_ms);
+            log_remote_discrete_events(prev, mon_u, init_u, turn_u, dn_u, rng_u, now_ms);
+        }
+    }
+
+    refresh_max_observed_seq();
+    return changed;
+}
+
+bool CommanderEngine::apply_remote_beacon(const BeaconInfo& beacon, uint64_t now_ms) {
+    if (beacon.pod_id != pod_id_ || beacon.host_node_id == node_id_) {
+        return false;
+    }
+    host_last_seen_ms_ = now_ms;
+    update_peer_presence(beacon.host_node_id, beacon.slot_home_seat[beacon.writer_slot], 0x0F, FieldKind::None, now_ms);
+
+    if (is_host_ && beacon.host_node_id < node_id_) {
+        is_host_ = false;
+    }
+
+    if (!is_host_) {
+        for (uint8_t i = 0; i < kMaxWriters; ++i) {
+            slot_leases_[i] = beacon.slot_leases[i];
+            slot_home_seat_[i] = beacon.slot_home_seat[i];
+            if (beacon.slot_leases[i] == node_id_) {
+                writer_slot_ = i;
+            }
+            if (beacon.slot_leases[i] != 0 && beacon.slot_leases[i] != node_id_) {
+                update_peer_presence(beacon.slot_leases[i], beacon.slot_home_seat[i], 0x0F, FieldKind::None, now_ms);
+            }
+        }
+    }
+
+    if (beacon.game_epoch > game_epoch_ && game_epoch_ == 0) {
+        if (!turn_.is_paused) {
+            const uint64_t extra_ms = static_cast<uint64_t>(beacon.live_turn_elapsed_sec) * 1000ULL;
+            local_turn_anchor_ms_ = (now_ms > extra_ms) ? (now_ms - extra_ms) : 0ULL;
+        }
+    }
+
+    if (beacon.seat_profile_rev[home_seat_] != seat_profiles_[home_seat_].profile_rev) {
+        dirty_profile_mask_ |= static_cast<uint8_t>(1U << home_seat_);
+    }
+    for (uint8_t s = 0; s < kMaxSeats; ++s) {
+        if (s != home_seat_ && beacon.seat_profile_rev[s] != 0 &&
+            seat_profiles_[s].profile_rev != beacon.seat_profile_rev[s]) {
+            need_hello_request_ = true;
+            break;
+        }
+    }
+    return true;
+}
 } // namespace core
