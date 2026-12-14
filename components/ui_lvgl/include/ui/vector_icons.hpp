@@ -376,4 +376,117 @@ inline void draw_vector_icon_event_cb(lv_event_t* e) {
     }
 }
 
+inline void draw_rng_d20_art(lv_layer_t* layer, const RngArtSpec* spec, int32_t sz,
+                             float cx, float cy, float r) {
+    uint32_t accent = 0x38BDF8U;
+    uint32_t fill = 0x102238U;
+    if (spec->settled && spec->display_val == 20) {
+        accent = 0xFACC15U;
+        fill = 0x332607U;
+    } else if (spec->settled && spec->display_val == 1) {
+        accent = 0xEF4444U;
+        fill = 0x3B0D14U;
+    }
+
+    const float rot_deg = spec->settled ? 0.0f : static_cast<float>((spec->tumble_step % 6U) * 18U - 45);
+    const float kToRad = 3.14159265f / 180.0f;
+
+    lv_point_precise_t outer[6]{};
+    for (int i = 0; i < 6; ++i) {
+        const float ang = (static_cast<float>(i) * 60.0f + rot_deg) * kToRad;
+        outer[i] = make_pt(cx + r * std::sin(ang), cy - r * std::cos(ang));
+    }
+
+    lv_draw_triangle_dsc_t tri;
+    lv_draw_triangle_dsc_init(&tri);
+    tri.bg_color = lv_color_hex(fill);
+    tri.bg_opa = LV_OPA_COVER;
+    const lv_point_precise_t center_pt = make_pt(cx, cy);
+    for (int i = 0; i < 6; ++i) {
+        tri.p[0] = center_pt;
+        tri.p[1] = outer[i];
+        tri.p[2] = outer[(i + 1) % 6];
+        lv_draw_triangle(layer, &tri);
+    }
+
+    lv_draw_line_dsc_t ln;
+    lv_draw_line_dsc_init(&ln);
+    ln.color = lv_color_hex(accent);
+    ln.width = std::max<int32_t>(2, sz / 38);
+    ln.round_start = 1;
+    ln.round_end = 1;
+    for (int i = 0; i < 6; ++i) {
+        ln.p1 = outer[i];
+        ln.p2 = outer[(i + 1) % 6];
+        lv_draw_line(layer, &ln);
+    }
+
+    lv_point_precise_t inner[3]{};
+    for (int i = 0; i < 3; ++i) {
+        const float ang = (static_cast<float>(i) * 120.0f + rot_deg) * kToRad;
+        inner[i] = make_pt(cx + (r * 0.58f) * std::sin(ang), cy - (r * 0.58f) * std::cos(ang));
+    }
+    ln.width = std::max<int32_t>(1, sz / 55);
+    ln.opa = LV_OPA_80;
+    for (int i = 0; i < 3; ++i) {
+        ln.p1 = inner[i];
+        ln.p2 = inner[(i + 1) % 3];
+        lv_draw_line(layer, &ln);
+
+        ln.p1 = inner[i];
+        ln.p2 = outer[i * 2];
+        lv_draw_line(layer, &ln);
+
+        ln.p1 = inner[i];
+        ln.p2 = outer[(i * 2 + 1) % 6];
+        lv_draw_line(layer, &ln);
+
+        ln.p1 = inner[i];
+        ln.p2 = outer[(i * 2 + 5) % 6];
+        lv_draw_line(layer, &ln);
+    }
+}
+
+inline void draw_rng_coin_art(lv_layer_t* layer, const RngArtSpec* spec, int32_t sz,
+                              float cx, float cy, float r) {
+    const bool is_heads = (spec->display_val != 0);
+    const uint32_t rim_col = is_heads ? 0xFACC15U : 0xCBD5E1U;
+    const uint32_t face_col = is_heads ? 0x3D2C06U : 0x1E293BU;
+
+    static constexpr float kScales[6] = {1.00f, 0.55f, 0.25f, 0.55f, 0.85f, 1.00f};
+    const float x_scale = spec->settled ? 1.0f : kScales[spec->tumble_step % 6U];
+    const int32_t rx = std::max<int32_t>(10, static_cast<int32_t>(std::lround(r * x_scale)));
+    const int32_t ry = static_cast<int32_t>(std::lround(r));
+    const int32_t stroke = std::max<int32_t>(3, sz / 22);
+
+    lv_draw_rect_dsc_t coin;
+    lv_draw_rect_dsc_init(&coin);
+    coin.bg_color = lv_color_hex(face_col);
+    coin.bg_opa = LV_OPA_COVER;
+    coin.border_color = lv_color_hex(rim_col);
+    coin.border_width = stroke;
+    coin.border_opa = LV_OPA_COVER;
+    coin.radius = LV_RADIUS_CIRCLE;
+    lv_area_t outer{
+        static_cast<int32_t>(std::lround(cx)) - rx,
+        static_cast<int32_t>(std::lround(cy)) - ry,
+        static_cast<int32_t>(std::lround(cx)) + rx,
+        static_cast<int32_t>(std::lround(cy)) + ry
+    };
+    lv_draw_rect(layer, &coin, &outer);
+
+    const int32_t irx = std::max<int32_t>(4, rx - stroke * 2);
+    const int32_t iry = std::max<int32_t>(8, ry - stroke * 2);
+    coin.bg_opa = LV_OPA_TRANSP;
+    coin.border_width = std::max<int32_t>(1, stroke / 2);
+    coin.border_opa = LV_OPA_70;
+    lv_area_t inner{
+        static_cast<int32_t>(std::lround(cx)) - irx,
+        static_cast<int32_t>(std::lround(cy)) - iry,
+        static_cast<int32_t>(std::lround(cx)) + irx,
+        static_cast<int32_t>(std::lround(cy)) + iry
+    };
+    lv_draw_rect(layer, &coin, &inner);
+}
+
 } // namespace ui
