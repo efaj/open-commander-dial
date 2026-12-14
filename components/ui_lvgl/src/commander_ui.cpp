@@ -2290,4 +2290,96 @@ void CommanderUi::refresh_pod_or_deck_subview(uint64_t now_ms) {
     set_sub_button(3, px_from_pct(dia_, 13.5f), px_from_pct(dia_, 20.5f), px_from_pct(dia_, 24.0f), bh,
                    "BACK", kSurfaceHiColor, 0x64748BU);
 }
+
+void CommanderUi::refresh_owner_settings_subview() {
+    const int32_t bw = px_from_pct(dia_, 23.0f);
+    const int32_t bh = std::max<int32_t>(20, px_from_pct(dia_, 8.5f));
+    const int32_t sm_bw = px_from_pct(dia_, 18.5f);
+    const int32_t xs_bw = px_from_pct(dia_, 14.0f);
+    char tbuf[48]{}, vbuf[48]{};
+    const auto& cfg = engine_->owner_config();
+
+    if (settings_page_ == 0) {
+        if (editing_text_mode_ != 0) {
+            std::snprintf(tbuf, sizeof(tbuf), "%s", (editing_text_mode_ == 1) ? "EDIT NICKNAME" : "EDIT ARC TAG");
+            std::snprintf(vbuf, sizeof(vbuf), "%s[%c]", text_draft_, kCharWheel[wheel_idx_]);
+            set_label_if_changed(sub_title_, tbuf);
+            set_label_if_changed(sub_value_, vbuf);
+            set_hidden(sub_value_, false);
+
+            set_sub_button(0, -px_from_pct(dia_, 20.5f), px_from_pct(dia_, 7.0f), xs_bw, bh, "-", kSurfaceHiColor, 0x475569U);
+            set_sub_button(1, 0, px_from_pct(dia_, 7.0f), sm_bw, bh, "ADD", 0x1D4ED8U, 0x60A5FAU);
+            set_sub_button(2, px_from_pct(dia_, 20.5f), px_from_pct(dia_, 7.0f), xs_bw, bh, "+", kSurfaceHiColor, 0x475569U);
+            set_sub_button(3, -px_from_pct(dia_, 14.0f), px_from_pct(dia_, 20.5f), bw, bh, "DEL", 0x7F1D1DU, 0xEF4444U);
+            set_sub_button(4, px_from_pct(dia_, 14.0f), px_from_pct(dia_, 20.5f), bw, bh, "SAVE", 0x15803DU, 0x4ADE80U);
+            return;
+        }
+        static constexpr const char* kThemeTxt[3] = {"OLED", "MANA", "TICK"};
+        const char* cur_nick = cfg.nickname[0] ? cfg.nickname : "DEFAULT";
+        std::snprintf(tbuf, sizeof(tbuf), "SET v%s (1/2)", OPEN_DIAL_VERSION_STRING);
+        std::snprintf(vbuf, sizeof(vbuf), "%s", cur_nick);
+        set_label_if_changed(sub_title_, tbuf);
+        set_label_if_changed(sub_value_, vbuf);
+        set_hidden(sub_value_, false);
+
+        const uint32_t col_hex = (cfg.preferred_color_id < core::kMaxPaletteColors)
+                                     ? core::kSeatPaletteHex[cfg.preferred_color_id]
+                                     : 0x64748BU;
+        char col_lbl[12]{};
+        if (cfg.preferred_color_id < core::kMaxPaletteColors) {
+            std::snprintf(col_lbl, sizeof(col_lbl), "COL %u", cfg.preferred_color_id + 1U);
+        } else {
+            std::snprintf(col_lbl, sizeof(col_lbl), "AUTO");
+        }
+        set_sub_button(0, -px_from_pct(dia_, 20.5f), -px_from_pct(dia_, 3.0f), sm_bw, bh, "NAME", kSurfaceHiColor, 0x475569U);
+        set_sub_button(1, 0, -px_from_pct(dia_, 3.0f), sm_bw, bh, "TAG", kSurfaceHiColor, 0x475569U);
+        set_sub_button(2, px_from_pct(dia_, 20.5f), -px_from_pct(dia_, 3.0f), sm_bw, bh, col_lbl, kSurfaceHiColor, col_hex);
+
+        set_sub_button(3, -px_from_pct(dia_, 20.5f), px_from_pct(dia_, 9.0f), sm_bw, bh,
+                       kThemeTxt[static_cast<uint8_t>(cfg.theme.style) % 3], kSurfaceHiColor, 0x38BDF8U);
+        set_sub_button(4, 0, px_from_pct(dia_, 9.0f), sm_bw, bh,
+                       cfg.theme.ambient_turn_pulse ? "PLS:ON" : "PLS:OF",
+                       cfg.theme.ambient_turn_pulse ? 0x78350FU : kSurfaceHiColor,
+                       cfg.theme.ambient_turn_pulse ? kGoldColor : 0x475569U);
+        set_sub_button(5, px_from_pct(dia_, 20.5f), px_from_pct(dia_, 9.0f), sm_bw, bh,
+                       "HW " LV_SYMBOL_RIGHT, kSurfaceHiColor, 0x64748BU);
+        set_sub_button(6, 0, px_from_pct(dia_, 21.0f), bw, bh, LV_SYMBOL_OK " OK", 0x1D4ED8U, 0x60A5FAU);
+    } else if (settings_page_ == 1) {
+        static constexpr unsigned kRotDeg[4] = {0, 90, 180, 270};
+        static constexpr const char* kHapLbl[3] = {"HAP:0", "HAP:L", "HAP:H"};
+        char rot_b[12], dim_b[12];
+        std::snprintf(rot_b, sizeof(rot_b), "ROT:%u", kRotDeg[static_cast<uint8_t>(cfg.hw.rotation) & 3U]);
+        if (cfg.hw.dim.dim_timeout_sec == 0) std::snprintf(dim_b, sizeof(dim_b), "DIM:0");
+        else std::snprintf(dim_b, sizeof(dim_b), "DIM:%u", static_cast<unsigned>(cfg.hw.dim.dim_timeout_sec));
+
+        set_label_if_changed(sub_title_, "HARDWARE QOL 2/2");
+        set_hidden(sub_value_, true);
+
+        set_sub_button(0, -px_from_pct(dia_, 20.5f), -px_from_pct(dia_, 10.0f), sm_bw, bh, rot_b, kSurfaceHiColor, 0x60A5FAU);
+        set_sub_button(1, 0, -px_from_pct(dia_, 10.0f), sm_bw, bh, dim_b, kSurfaceHiColor, 0x475569U);
+        set_sub_button(2, px_from_pct(dia_, 20.5f), -px_from_pct(dia_, 10.0f), sm_bw, bh,
+                       kHapLbl[static_cast<uint8_t>(cfg.hw.haptic_level) % 3], kSurfaceHiColor, 0x475569U);
+
+        set_sub_button(3, -px_from_pct(dia_, 20.5f), px_from_pct(dia_, 1.5f), sm_bw, bh,
+                       cfg.hw.turn_alert_haptic ? "BUZ:ON" : "BUZ:OF", kSurfaceHiColor,
+                       cfg.hw.turn_alert_haptic ? 0x4ADE80U : 0x475569U);
+        set_sub_button(4, 0, px_from_pct(dia_, 1.5f), sm_bw, bh,
+                       cfg.hw.rotary.invert_direction ? "DIR:INV" : "DIR:CW", kSurfaceHiColor, 0x475569U);
+        set_sub_button(5, px_from_pct(dia_, 20.5f), px_from_pct(dia_, 1.5f), sm_bw, bh,
+                       cfg.hw.rotary.fast_spin_accel ? "ACC:5X" : "ACC:1X", kSurfaceHiColor,
+                       cfg.hw.rotary.fast_spin_accel ? 0xF59E0BU : 0x475569U);
+
+        set_sub_button(7, -px_from_pct(dia_, 20.5f), px_from_pct(dia_, 13.0f), sm_bw, bh, "QR", kSurfaceHiColor, 0x38BDF8U);
+        set_sub_button(8, 0, px_from_pct(dia_, 13.0f), sm_bw, bh, "DIAG", kSurfaceHiColor, 0xA855F7U);
+        set_sub_button(9, px_from_pct(dia_, 20.5f), px_from_pct(dia_, 13.0f), sm_bw, bh, "OTA", 0x0369A1U, 0x38BDF8U);
+        set_sub_button(6, -px_from_pct(dia_, 13.5f), px_from_pct(dia_, 24.5f), bw, bh, LV_SYMBOL_LEFT " PREV", kSurfaceHiColor, 0x64748BU);
+        set_sub_button(10, px_from_pct(dia_, 13.5f), px_from_pct(dia_, 24.5f), bw, bh, LV_SYMBOL_OK " OK", 0x1D4ED8U, 0x60A5FAU);
+    } else {
+        set_label_if_changed(sub_title_, "PHONE SETUP QR");
+        set_hidden(sub_value_, true);
+        update_qr_payload();
+        set_hidden(qr_obj_, false);
+        set_sub_button(0, 0, px_from_pct(dia_, 21.0f), bw, bh, LV_SYMBOL_OK " DONE", 0x1D4ED8U, 0x60A5FAU);
+    }
+}
 } // namespace ui
