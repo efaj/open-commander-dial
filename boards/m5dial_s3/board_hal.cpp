@@ -294,4 +294,50 @@ INvsStore& board_nvs() {
     static EspNvsStore nvs;
     return nvs;
 }
+
+bool board_init_lvgl_display() {
+    spi_bus_config_t buscfg{};
+    buscfg.sclk_io_num = kLcdClk;
+    buscfg.mosi_io_num = kLcdMosi;
+    buscfg.miso_io_num = GPIO_NUM_NC;
+    buscfg.quadwp_io_num = GPIO_NUM_NC;
+    buscfg.quadhd_io_num = GPIO_NUM_NC;
+    buscfg.max_transfer_sz = 240 * 20 * sizeof(uint16_t);
+    (void)spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO);
+
+    esp_lcd_panel_io_handle_t io = nullptr;
+    esp_lcd_panel_io_spi_config_t io_cfg{};
+    io_cfg.dc_gpio_num = kLcdDc;
+    io_cfg.cs_gpio_num = kLcdCs;
+    io_cfg.pclk_hz = 40 * 1000 * 1000;
+    io_cfg.lcd_cmd_bits = 8;
+    io_cfg.lcd_param_bits = 8;
+    io_cfg.spi_mode = 0;
+    io_cfg.trans_queue_depth = 10;
+    if (esp_lcd_new_panel_io_spi(SPI2_HOST, &io_cfg, &io) == ESP_OK) {
+        esp_lcd_panel_dev_config_t pcfg{};
+        pcfg.reset_gpio_num = kLcdRst;
+        pcfg.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR;
+        pcfg.bits_per_pixel = 16;
+        if (esp_lcd_new_panel_gc9a01(io, &pcfg, &g_panel) == ESP_OK && g_panel != nullptr) {
+            esp_lcd_panel_reset(g_panel);
+            esp_lcd_panel_init(g_panel);
+            esp_lcd_panel_invert_color(g_panel, true);
+            esp_lcd_panel_disp_on_off(g_panel, true);
+        }
+    }
+
+    gpio_set_direction(kLcdBl, GPIO_MODE_OUTPUT);
+    gpio_set_level(kLcdBl, 1);
+
+    // 0-PSRAM compact partial LVGL draw buffer (width * 20 lines in internal DMA RAM)
+    lv_display_t* disp = lv_display_create(240, 240);
+    lv_display_set_flush_cb(disp, lvgl_flush_cb);
+    const size_t buf_bytes = 240U * 20U * sizeof(uint16_t);
+    void* buf1 = heap_caps_malloc(buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    lv_display_set_buffers(disp, buf1, nullptr, buf_bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    ESP_LOGI(kTag, "M5Dial GC9A01 240x240 (0-PSRAM) display ready");
+    return true;
+}
+
 } // namespace hal
