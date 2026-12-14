@@ -279,4 +279,101 @@ inline void draw_icon_crown(lv_layer_t* layer, const lv_area_t& area, int32_t w,
     lv_draw_rect(layer, &hb, &hb_area);
 }
 
+inline void draw_icon_sun_or_moon(lv_layer_t* layer, VectorIconKind kind, int32_t sz,
+                                  float cx, float cy, float r, lv_color_t fg, lv_color_t bg) {
+    if (kind == VectorIconKind::DaySun) {
+        lv_draw_rect_dsc_t disc;
+        lv_draw_rect_dsc_init(&disc);
+        disc.bg_color = fg;
+        disc.bg_opa = LV_OPA_COVER;
+        disc.radius = LV_RADIUS_CIRCLE;
+        const int32_t cr = std::max<int32_t>(2, static_cast<int32_t>(std::lround(r * 0.44f)));
+        lv_area_t da{
+            static_cast<int32_t>(std::lround(cx)) - cr,
+            static_cast<int32_t>(std::lround(cy)) - cr,
+            static_cast<int32_t>(std::lround(cx)) + cr,
+            static_cast<int32_t>(std::lround(cy)) + cr
+        };
+        lv_draw_rect(layer, &disc, &da);
+
+        lv_draw_line_dsc_t ray;
+        lv_draw_line_dsc_init(&ray);
+        ray.color = fg;
+        ray.width = std::max<int32_t>(1, sz / 8);
+        ray.round_start = 1;
+        ray.round_end = 1;
+        for (int i = 0; i < 8; ++i) {
+            const float ang = static_cast<float>(i) * (3.14159265f / 4.0f);
+            const float cs = std::cos(ang);
+            const float sn = std::sin(ang);
+            ray.p1 = make_pt(cx + cs * (r * 0.66f), cy + sn * (r * 0.66f));
+            ray.p2 = make_pt(cx + cs * (r * 0.98f), cy + sn * (r * 0.98f));
+            lv_draw_line(layer, &ray);
+        }
+        return;
+    }
+
+    const int32_t mr = std::max<int32_t>(3, static_cast<int32_t>(std::lround(r * 0.85f)));
+    lv_draw_rect_dsc_t disc;
+    lv_draw_rect_dsc_init(&disc);
+    disc.bg_color = fg;
+    disc.bg_opa = LV_OPA_COVER;
+    disc.radius = LV_RADIUS_CIRCLE;
+    lv_area_t outer{
+        static_cast<int32_t>(std::lround(cx)) - mr,
+        static_cast<int32_t>(std::lround(cy)) - mr,
+        static_cast<int32_t>(std::lround(cx)) + mr,
+        static_cast<int32_t>(std::lround(cy)) + mr
+    };
+    lv_draw_rect(layer, &disc, &outer);
+
+    disc.bg_color = bg;
+    const int32_t cut_r = std::max<int32_t>(2, static_cast<int32_t>(std::lround(r * 0.68f)));
+    const int32_t ox = static_cast<int32_t>(std::lround(cx + r * 0.36f));
+    const int32_t oy = static_cast<int32_t>(std::lround(cy - r * 0.24f));
+    lv_area_t cut{ox - cut_r, oy - cut_r, ox + cut_r, oy + cut_r};
+    lv_draw_rect(layer, &disc, &cut);
+}
+
+inline void draw_vector_icon_event_cb(lv_event_t* e) {
+    lv_obj_t* obj = lv_event_get_target_obj(e);
+    const auto* spec = static_cast<const VectorIconSpec*>(lv_obj_get_user_data(obj));
+    if (spec == nullptr || spec->kind == VectorIconKind::None) {
+        return;
+    }
+
+    lv_layer_t* layer = lv_event_get_layer(e);
+    lv_area_t area{};
+    lv_obj_get_coords(obj, &area);
+    const int32_t w = lv_area_get_width(&area);
+    const int32_t h = lv_area_get_height(&area);
+    const int32_t sz = std::min(w, h);
+    if (sz < 6) {
+        return;
+    }
+
+    const float cx = static_cast<float>(area.x1) + static_cast<float>(w) * 0.5f;
+    const float cy = static_cast<float>(area.y1) + static_cast<float>(h) * 0.5f;
+    const float r = static_cast<float>(sz) * 0.44f;
+    const lv_color_t fg = lv_color_hex(spec->fg_hex);
+    const lv_color_t bg = lv_color_hex(spec->bg_hex);
+
+    switch (spec->kind) {
+        case VectorIconKind::PoisonPhi:
+        case VectorIconKind::EnergyBolt:
+            draw_icon_poison_or_energy(layer, spec->kind, sz, cx, cy, r, fg);
+            break;
+        case VectorIconKind::MonarchCrown:
+            draw_icon_crown(layer, area, w, h, fg);
+            break;
+        case VectorIconKind::DaySun:
+        case VectorIconKind::NightMoon:
+            draw_icon_sun_or_moon(layer, spec->kind, sz, cx, cy, r, fg, bg);
+            break;
+        case VectorIconKind::None:
+        default:
+            break;
+    }
+}
+
 } // namespace ui
