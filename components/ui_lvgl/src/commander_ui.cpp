@@ -2479,4 +2479,63 @@ void CommanderUi::refresh_ota_or_diag_subview() {
     set_sub_button(1, px_from_pct(dia_, 14.0f), px_from_pct(dia_, 13.0f), px_from_pct(dia_, 25.0f), bh,
                    "NEW GAME", 0x7F1D1DU, kDangerColor);
 }
+
+void CommanderUi::refresh_subview(uint64_t now_ms) {
+    if (mode_ == ScreenMode::MainLife) {
+        set_hidden(sub_panel_, true);
+        set_hidden(qr_obj_, true);
+        if (ota_arc_ != nullptr) set_hidden(ota_arc_, true);
+        if (diag_lbl_ != nullptr) set_hidden(diag_lbl_, true);
+        return;
+    }
+
+    set_hidden(sub_panel_, false);
+    for (uint8_t i = 0; i < kMaxSubBtns; ++i) {
+        set_hidden(sub_btns_[i], true);
+        set_icon_spec(sub_btn_icons_[i], sub_btn_icon_specs_[i], VectorIconKind::None, 0, 0);
+    }
+    set_hidden(qr_obj_, true);
+    if (ota_arc_ != nullptr) set_hidden(ota_arc_, true);
+    if (diag_lbl_ != nullptr) set_hidden(diag_lbl_, true);
+    active_sub_btns_ = 0;
+
+    if (mode_ == ScreenMode::CmdrDamage) {
+        const int32_t bw = px_from_pct(dia_, 23.0f);
+        const int32_t bh = std::max<int32_t>(20, px_from_pct(dia_, 8.5f));
+        const int32_t sm_bw = px_from_pct(dia_, 18.5f);
+        char tbuf[48]{}, vbuf[48]{}, ttag[8]{}, stag[8]{};
+        const auto dmg = engine_->cmd_damage(editing_seat_, cmdr_src_seat_);
+        const bool auto_life = engine_->seat_counters(editing_seat_).auto_cmdr_life_sub;
+        format_seat_tag(editing_seat_, ttag, sizeof(ttag));
+        format_seat_tag(cmdr_src_seat_, stag, sizeof(stag));
+        std::snprintf(tbuf, sizeof(tbuf), "%s <- %s CMD", ttag, stag);
+        std::snprintf(vbuf, sizeof(vbuf), "%u", cmdr_partner_slot_ ? dmg.partner : dmg.primary);
+        set_label_if_changed(sub_title_, tbuf);
+        set_label_if_changed(sub_value_, vbuf);
+        set_hidden(sub_value_, false);
+
+        set_sub_button(0, -px_from_pct(dia_, 15.0f), 0, sm_bw, bh, "-1", kSurfaceHiColor, 0x475569U);
+        set_sub_button(1, px_from_pct(dia_, 15.0f), 0, sm_bw, bh, "+1", kSurfaceHiColor, 0x475569U);
+        set_sub_button(2, -px_from_pct(dia_, 13.5f), px_from_pct(dia_, 11.5f), bw, bh,
+                       cmdr_partner_slot_ ? "PRT" : "PRI",
+                       cmdr_partner_slot_ ? 0x6D28D9U : kSurfaceHiColor,
+                       cmdr_partner_slot_ ? 0xA78BFAU : 0x475569U);
+        set_sub_button(3, px_from_pct(dia_, 13.5f), px_from_pct(dia_, 11.5f), bw, bh,
+                       auto_life ? "AUTO" : "MAN",
+                       auto_life ? 0x15803DU : kSurfaceHiColor,
+                       auto_life ? 0x4ADE80U : 0x475569U);
+        set_sub_button(4, 0, px_from_pct(dia_, 23.0f), bw, bh, LV_SYMBOL_OK " DONE", 0x1D4ED8U, 0x60A5FAU);
+    } else if (mode_ == ScreenMode::Counters) {
+        refresh_counters_subview();
+    } else if (mode_ == ScreenMode::TurnDice || mode_ == ScreenMode::NewGame) {
+        refresh_turn_or_newgame_subview(now_ms);
+    } else if (mode_ == ScreenMode::PodQr || mode_ == ScreenMode::DeckSelect) {
+        refresh_pod_or_deck_subview(now_ms);
+    } else if (mode_ == ScreenMode::OwnerSettings) {
+        refresh_owner_settings_subview();
+    } else if (mode_ == ScreenMode::OtaUpdate || mode_ == ScreenMode::Diagnostics ||
+               mode_ == ScreenMode::ResumeMatch) {
+        refresh_ota_or_diag_subview();
+    }
+}
 } // namespace ui
