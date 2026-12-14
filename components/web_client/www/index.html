@@ -453,6 +453,110 @@ function sendTurn(act){send({op:'turn',act});}
 function sendRng(kind){send({op:'rng',seat:mySeat,kind});}
 function sendReset(seats,life){send({op:'reset',seats:seats||(st?st.seats.length:4),life:life||40});}
 function changePin(){const p=prompt('4-digit Table PIN (0000=Public):',activePin||'0000');if(p!==null){activePin=p.trim();if(ws)ws.close();}}
+function setTab(t){
+  tab=t;
+  ['pod','cmd','ctr','tbl','log','own'].forEach(k=>{
+    const cap=k[0].toUpperCase()+k.slice(1);
+    const on=(k===t);
+    const pn=$('pane'+cap),tb=$('tab'+cap);
+    if(pn)pn.classList.toggle('hide',!on);
+    if(tb){tb.classList.toggle('on',on);tb.setAttribute('aria-selected',on?'true':'false');}
+  });
+  if(t==='log'){renderLogFilters();renderLogList();}
+  else if(t==='own'){renderOwner();}
+  else render();
+}
+function logCategory(e){
+  if(e.kind===1||e.kind===13||e.kind===14)return 'life';
+  if(e.kind===2)return 'cmd';
+  if(e.kind===3)return e.sub===15?'des':'ctr';
+  if(e.kind>=4&&e.kind<=7)return 'des';
+  return 'rng';
+}
+function describeLogEntry(e){
+  const a=e.actor,t=e.target,o=e.old,n=e.new,sub=e.sub||0,d=n-o;
+  let icon='i-log',txt='',delta='',dcls='',kw='';
+  if(e.kind===1){
+    icon='i-life';txt=`Life ${o} \u2192 ${n}`;delta=(d>0?'+':'')+d;dcls=d>=0?'pos':'neg';
+  }else if(e.kind===2){
+    icon='i-cmd';txt=`Commander Damage${sub?' (Partner)':''} ${o} \u2192 ${n}`;delta=(d>0?'+':'')+d;dcls=d>=0?'pos':'neg';
+  }else if(e.kind===3){
+    const m=CMAPS[sub]||['Counter','i-ctr','n'];
+    icon=m[1];
+    if(m[2]==='t'){
+      const dd=(n-o)*2;txt=`${m[0]} +${o*2} \u2192 +${n*2} mana (${n} ${n===1?'cast':'casts'})`;delta=(dd>0?'+':'')+dd;dcls=dd>=0?'pos':'neg';
+    }else if(m[2]==='p'){
+      txt=`${m[0]} ${o} \u2192 ${n}${sub===14&&n===4?' (Max Speed)':''}`;delta=(d>0?'+':'')+d;dcls=d>=0?'pos':'neg';
+    }else{
+      txt=`${m[0]} ${o} \u2192 ${n}`;delta=(d>0?'+':'')+d;dcls=d>=0?'pos':'neg';
+    }
+  }else if(e.kind===4){
+    icon='i-monarch';txt=a>=0?'Became the Monarch':'Monarch cleared';kw='monarch';
+  }else if(e.kind===5){
+    icon='i-init';txt=a>=0?'Took the Initiative':'Initiative cleared';kw='initiative';
+  }else if(e.kind===6){
+    icon='i-bles';txt=n?"Gained City's Blessing":"Lost City's Blessing";
+  }else if(e.kind===7){
+    icon=n===2?'i-night':'i-day';txt=`Day / Night \u2192 ${DN[n]||'None'}`;
+  }else if(e.kind===8){
+    icon='i-pass';txt=`Passed Turn (${fmtClk(Math.max(0,o))})`;
+  }else if(e.kind===9){
+    icon='i-coin';txt=`Flipped Coin \u2192 ${n?'Heads':'Tails'}`;
+  }else if(e.kind===10){
+    icon=sub===6?'i-d6':'i-d20';txt=`Rolled D${sub||20} \u2192 ${n}`;
+  }else if(e.kind===11){
+    icon='i-tbl';txt='Chosen as First Player';
+  }else if(e.kind===12){
+    icon='i-reset';txt=`New Game started (${sub||4} Players, ${n||40} Life)`;
+  }else if(e.kind===13){
+    icon='i-clear';txt=sub===1?'Scooped (Knocked Out)':'Knocked Out';kw='ko eliminated scoop';
+  }else if(e.kind===14){
+    icon='i-life';txt='Revived';kw='revived ko';
+  }else{
+    txt=`Event ${e.kind}`;
+  }
+  const hasTgt=(t>=0&&t<6&&(e.kind===2||e.kind===8));
+  const actorTag=pName(a);
+  const tgtTag=hasTgt?pName(t):'';
+  const plain=`[${fmtClk(e.t||0)}] ${actorTag}${hasTgt?' -> '+tgtTag:''}: ${txt}${delta?' ('+delta+')':''}`;
+  const sd=i=>(st&&st.seats&&st.seats[i]&&st.seats[i].deck)?(' '+st.seats[i].deck):'';
+  const hay=(plain+' '+kw+(a>=0?` p${a+1} player ${a+1}${sd(a)}`:'')+(t>=0?` p${t+1} player ${t+1}${sd(t)}`:'')).toLowerCase();
+  return{icon,txt,delta,dcls,hasTgt,actorTag,tgtTag,plain,hay};
+}
+function matchLog(e,info){
+  if(logCatFilter!=='all'&&logCategory(e)!==logCatFilter)return false;
+  if(logSeatFilter==='tbl'&&e.actor!==-1)return false;
+  if(typeof logSeatFilter==='number'&&e.actor!==logSeatFilter&&e.target!==logSeatFilter)return false;
+  if(logQuery){
+    const toks=logQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    for(const tk of toks)if(!info.hay.includes(tk))return false;
+  }
+  return true;
+}
+function getFilteredLogs(){
+  const out=[];
+  for(let i=logs.length-1;i>=0;i--){
+    const e=logs[i],info=describeLogEntry(e);
+    if(matchLog(e,info))out.push({e,info});
+  }
+  return out;
+}
+function renderLogFilters(){
+  const seatCount=st?st.seats.length:4;
+  const pf=$('logPlayerFilters');
+  pf.replaceChildren();
+  const seats=[['all','All']];
+  for(let i=0;i<seatCount;i++)seats.push([i,pName(i)]);
+  seats.push(['tbl','Table']);
+  seats.forEach(([val,lbl])=>{
+    const b=mb('pill sm'+(logSeatFilter===val?' on':''),lbl,()=>{logSeatFilter=val;renderLogFilters();renderLogList();});
+    if(typeof val==='number'&&logSeatFilter!==val)b.style.borderColor=sCol(val);
+    pf.appendChild(b);
+  });
+  const cf=$('logCatFilters');
+  cf.replaceChildren();
+  CATS.forEach(([val,lbl])=>cf.appendChild(mb('pill sm'+(logCatFilter===val?' on':''),lbl,()=>{logCatFilter=val;renderLogFilters();renderLogList();})));
+}
 </script>
 </body>
 </html>
