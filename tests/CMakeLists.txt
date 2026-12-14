@@ -1,3 +1,5 @@
+add_compile_options(-UNDEBUG)
+
 add_executable(test_commander_state test_commander_state.cpp)
 target_link_libraries(test_commander_state PRIVATE core_commander)
 target_compile_options(test_commander_state PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror)
