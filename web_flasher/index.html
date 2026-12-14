@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Open Commander Dial — USB Web Flasher</title>
+<script type="module" src="https://unpkg.com/tasmota-esp-web-tools@12.3.1/dist/web/install-button.js?module"></script>
+<style>
+:root{--bg:#090c12;--card:#151b26;--hi:#1e293b;--bd:#28344b;--fg:#f8fafc;--mut:#94a3b8;--acc:#38bdf8;--warn:#f59e0b;--grn:#22c55e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,sans-serif;padding:24px 16px;display:flex;justify-content:center}
+.wrap{max-width:760px;width:100%;display:flex;flex-direction:column;gap:16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:18px;display:flex;flex-direction:column;gap:12px}
+h1,h2{margin:0;font-weight:800}
+h1{font-size:24px}
+h2{font-size:16px;color:var(--acc)}
+p{margin:0;color:var(--mut)}
+.boards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.bcard{text-align:left;background:var(--hi);border:2px solid var(--bd);border-radius:12px;padding:12px;color:var(--fg);cursor:pointer;display:flex;flex-direction:column;gap:4px}
+.bcard.on{border-color:var(--acc);background:#0f2438}
+.bcard small{color:var(--mut);font-size:12px}
+.callout{background:#2d1c05;border:1px solid var(--warn);border-radius:12px;padding:12px 14px;color:#fde68a;font-size:13px}
+.code{background:#0b0f18;border:1px solid var(--bd);border-radius:10px;padding:10px 12px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-x:auto;color:#e2e8f0;user-select:all}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;padding:8px 14px;border-radius:10px;background:var(--hi);border:1px solid var(--bd);color:var(--fg);text-decoration:none;font-weight:700;font-size:13px}
+.btn:hover{border-color:var(--acc)}
+.badge{font-size:12px;font-weight:700;padding:3px 9px;border-radius:999px;background:#0f2438;border:1px solid var(--acc);color:var(--acc)}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <section class="card">
+    <div class="row" style="justify-content:space-between">
+      <h1>Open Commander Dial Flasher</h1>
+      <span id="verBadge" class="badge">Loading release...</span>
+    </div>
+    <p>Install or upgrade firmware directly from Chrome / Edge over USB WebSerial. Existing NVS owner profiles, deck presets, and Wi-Fi credentials are preserved by default unless you choose to erase.</p>
+  </section>
+
+  <section class="card">
+    <h2>1. Select Your Hardware Target</h2>
+    <div id="boardGrid" class="boards"></div>
+  </section>
+
+  <section class="callout">
+    <strong>Guition JC3636F118C &amp; Dual-MCU Waveshare USB-C Tip:</strong>
+    If no serial port appears in Chrome/Edge, unplug the USB-C cable, <strong>flip the USB-C plug 180°</strong>, and reconnect. One orientation routes to the USB-Serial/JTAG flashing port; the opposite orientation connects only to the secondary OTG/audio MCU.
+  </section>
+
+  <section class="card">
+    <h2>2. Connect &amp; Flash via USB WebSerial</h2>
+    <div class="row">
+      <esp-web-install-button id="installer" manifest="manifests/jc3636f118_s31.json"></esp-web-install-button>
+      <span id="selHint" style="color:var(--mut);font-size:13px"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>3. Manual CLI &amp; Direct Binary Downloads</h2>
+    <p>Prefer local <code>esptool</code> v5 flashing or browser-based Wi-Fi upload via <code>Device Setup -&gt; Upload .bin</code>?</p>
+    <div id="cliCmd" class="code"></div>
+    <div class="row">
+      <a id="dlMerged" class="btn" href="#">Download Factory Merged (.bin)</a>
+      <a id="dlOta" class="btn" href="#">Download OTA App (.bin)</a>
+    </div>
+    <div id="shaBox" style="font-size:12px;color:var(--mut);word-break:break-all"></div>
+  </section>
+</main>
+
+<script>
+const BOARDS = [
+  { id: 'jc3636f118_s31', title: 'Guition JC3636F118C (1.8")', meta: 'ESP32-S31 · RISC-V · 16MB', chip: 'esp32s31' },
+  { id: 'waveshare_18_s3', title: 'Waveshare / Guition V1 (1.8")', meta: 'ESP32-S3 · Xtensa · 16MB', chip: 'esp32s3' },
+  { id: 'm5dial_s3', title: 'M5Stack Dial K130 (1.28")', meta: 'ESP32-S3 · 0-PSRAM · 8MB', chip: 'esp32s3' },
+  { id: 'touch_puck_c3', title: '1.28" Touch Puck (Guest)', meta: 'ESP32-C3 · Touch-Only · 4MB', chip: 'esp32c3' }
+];
+let sel = BOARDS[0].id;
+let manifestData = null;
+
+function render() {
+  const grid = document.getElementById('boardGrid');
+  grid.replaceChildren();
+  for (const b of BOARDS) {
+    const btn = document.createElement('button');
+    btn.className = 'bcard' + (b.id === sel ? ' on' : '');
+    const strong = document.createElement('strong');
+    strong.textContent = b.title;
+    const sm = document.createElement('small');
+    sm.textContent = b.meta;
+    btn.append(strong, sm);
+    btn.onclick = () => { sel = b.id; render(); };
+    grid.appendChild(btn);
+  }
+  const cur = BOARDS.find(x => x.id === sel);
+  document.getElementById('installer').setAttribute('manifest', `manifests/${cur.id}.json`);
+  document.getElementById('selHint').textContent = `${cur.title} (${cur.chip})`;
+  const mergedFile = `open-dial-${cur.id}-factory-merged.bin`;
+  const otaFile = `open-dial-${cur.id}-ota.bin`;
+  document.getElementById('cliCmd').textContent = `esptool --chip ${cur.chip} --baud 460800 write-flash 0x0 ${mergedFile}`;
+  document.getElementById('dlMerged').href = `ota/${mergedFile}`;
+  document.getElementById('dlOta').href = `ota/${otaFile}`;
+  const t = manifestData && manifestData.targets && manifestData.targets[cur.id];
+  document.getElementById('shaBox').textContent = t ? `OTA SHA-256: ${t.sha256} (${t.size} bytes)` : 'Release checksums load from ota/manifest.json after deployment.';
+}
+
+fetch('ota/manifest.json')
+  .then(r => r.ok ? r.json() : null)
+  .then(d => {
+    if (d && d.version) {
+      manifestData = d;
+      document.getElementById('verBadge').textContent = `v${d.version}`;
+      render();
+    }
+  })
+  .catch(() => {});
+render();
+</script>
+</body>
+</html>
