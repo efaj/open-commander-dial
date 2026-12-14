@@ -2538,4 +2538,127 @@ void CommanderUi::refresh_subview(uint64_t now_ms) {
         refresh_ota_or_diag_subview();
     }
 }
+
+void CommanderUi::refresh_rng_overlay(uint64_t now_ms) {
+    if (!rng_overlay_active_) {
+        set_hidden(rng_overlay_, true);
+        return;
+    }
+
+    const uint64_t elapsed = (now_ms >= rng_overlay_start_ms_) ? (now_ms - rng_overlay_start_ms_) : 0ULL;
+    if (elapsed >= kRngAutoDismissMs) {
+        rng_overlay_active_ = false;
+        rng_touch_down_ = false;
+        set_hidden(rng_overlay_, true);
+        return;
+    }
+
+    set_hidden(rng_overlay_, false);
+    const auto& r = engine_->table_rng();
+    const uint8_t actor = r.actor_seat % core::kMaxSeats;
+
+    const bool now_settled = (elapsed >= kRngTumbleMs);
+    uint8_t tumble_step = 5;
+    if (!now_settled) {
+        tumble_step = static_cast<uint8_t>(std::min<uint64_t>(elapsed / 58ULL, 5ULL));
+        if (tumble_step != rng_last_tumble_step_) {
+            rng_last_tumble_step_ = tumble_step;
+            emit_haptic(hal::HapticEffect::TickLight);
+            lv_obj_invalidate(rng_art_obj_);
+        }
+    } else if (!rng_settled_) {
+        rng_settled_ = true;
+        emit_haptic(hal::HapticEffect::CommitBump);
+        lv_obj_invalidate(rng_art_obj_);
+    }
+
+    uint8_t disp_val = r.result;
+    if (!rng_settled_) {
+        const uint32_t seed = static_cast<uint32_t>(rng_last_tumble_step_) + static_cast<uint32_t>(r.stamp * 7U);
+        if (r.kind == core::RngKind::Coin) {
+            disp_val = static_cast<uint8_t>((r.result + rng_last_tumble_step_ + 1U) & 0x01U);
+        } else if (r.kind == core::RngKind::D6) {
+            disp_val = static_cast<uint8_t>((seed % 6U) + 1U);
+        } else if (r.kind == core::RngKind::D20) {
+            disp_val = static_cast<uint8_t>(((r.result + rng_last_tumble_step_ * 3U + 5U) % 20U) + 1U);
+        } else if (r.kind == core::RngKind::FirstPlayer) {
+            const uint8_t sc = std::clamp(engine_->seat_count(), core::kMinSeats, core::kMaxSeats);
+            disp_val = static_cast<uint8_t>((r.result + rng_last_tumble_step_ + 1U) % sc);
+        }
+    }
+
+    if (rng_art_spec_.kind != r.kind || rng_art_spec_.actor_seat != actor ||
+        rng_art_spec_.display_val != disp_val || rng_art_spec_.tumble_step != tumble_step ||
+        rng_art_spec_.settled != rng_settled_) {
+        rng_art_spec_.kind = r.kind;
+        rng_art_spec_.actor_seat = actor;
+        rng_art_spec_.display_val = disp_val;
+        rng_art_spec_.tumble_step = tumble_step;
+        rng_art_spec_.settled = rng_settled_;
+        lv_obj_invalidate(rng_art_obj_);
+    }
+
+    char actor_name[16]{};
+    format_seat_short(actor, actor_name, sizeof(actor_name));
+    char tbuf[40]{};
+    char cbuf[16]{};
+    const char* sub_txt = rng_settled_ ? "TAP OR SPIN TO CLOSE" : "ROLLING...";
+    uint32_t sub_col = rng_settled_ ? 0x94A3B8U : kGoldColor;
+    uint32_t border_col = 0x334155U;
+
+    if (r.kind == core::RngKind::D20) {
+        std::snprintf(tbuf, sizeof(tbuf), "%s ROLLED D20", actor_name);
+        std::snprintf(cbuf, sizeof(cbuf), "%u", disp_val);
+        set_hidden(rng_center_lbl_, false);
+        if (rng_settled_ && disp_val == 20) {
+            sub_txt = "CRITICAL 20!";
+            sub_col = kGoldColor;
+            border_col = kGoldColor;
+        } else if (rng_settled_ && disp_val == 1) {
+            sub_txt = "NATURAL 1!";
+            sub_col = kDangerColor;
+            border_col = kDangerColor;
+        } else if (rng_settled_) {
+            border_col = 0x38BDF8U;
+        }
+    } else if (r.kind == core::RngKind::Coin) {
+        std::snprintf(tbuf, sizeof(tbuf), "%s FLIPPED COIN", actor_name);
+        std::snprintf(cbuf, sizeof(cbuf), "%s", disp_val ? "HEADS" : "TAILS");
+        set_hidden(rng_center_lbl_, false);
+        if (rng_settled_) {
+            border_col = disp_val ? kGoldColor : 0xCBD5E1U;
+        }
+    } else if (r.kind == core::RngKind::D6) {
+        std::snprintf(tbuf, sizeof(tbuf), "%s ROLLED D6", actor_name);
+        cbuf[0] = '\0';
+        set_hidden(rng_center_lbl_, true); // Crisp pips replace center label
+        if (rng_settled_) {
+            border_col = 0x38BDF8U;
+        }
+    } else if (r.kind == core::RngKind::FirstPlayer) {
+        std::snprintf(tbuf, sizeof(tbuf), "1ST PLAYER");
+        format_seat_short(disp_val, cbuf, sizeof(cbuf));
+        set_hidden(rng_center_lbl_, false);
+        if (rng_settled_) {
+            sub_txt = "GOES FIRST!";
+            sub_col = engine_->effective_seat_color_hex(disp_val);
+            border_col = engine_->effective_seat_color_hex(disp_val);
+        }
+    }
+
+    const lv_font_t* want_cfont = (r.kind == core::RngKind::Coin) ? typo_.delta : typo_.life_compact;
+    if (lv_obj_get_style_text_font(rng_center_lbl_, 0) != want_cfont) {
+        lv_obj_set_style_text_font(rng_center_lbl_, want_cfont, 0);
+    }
+
+    set_bg_and_border(rng_overlay_, 0x070A10U, border_col);
+    set_label_if_changed(rng_title_lbl_, tbuf);
+    set_label_if_changed(rng_center_lbl_, cbuf);
+    set_label_if_changed(rng_sub_lbl_, sub_txt);
+    const lv_color_t want_scol = lv_color_hex(sub_col);
+    if (!lv_color_eq(lv_obj_get_style_text_color(rng_sub_lbl_, 0), want_scol)) {
+        lv_obj_set_style_text_color(rng_sub_lbl_, want_scol, 0);
+    }
+    set_hidden(rng_again_btn_, !rng_settled_);
+}
 } // namespace ui
