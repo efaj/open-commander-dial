@@ -409,4 +409,74 @@ size_t format_state_json(const core::CommanderEngine& engine, uint64_t now_ms, s
     return pos;
 }
 
+size_t format_log_entry_ws_json(uint16_t epoch, const core::GameLogEntry& entry, std::span<char> out_buf) {
+    if (out_buf.empty()) {
+        return 0;
+    }
+    const size_t cap = std::min(out_buf.size(), kMaxWsLogJsonSize);
+    return format_log_entry_body(true, epoch, entry, std::span<char>(out_buf.data(), cap));
+}
+
+size_t format_log_page_json(uint16_t epoch, const core::GameEventLog* log,
+                            uint32_t since_id, uint32_t limit, std::span<char> out_buf) {
+    if (out_buf.size() < 96) {
+        return 0;
+    }
+    char* b = out_buf.data();
+    const size_t cap = out_buf.size();
+    const uint32_t head = (log != nullptr) ? log->head_id() : 0U;
+    const uint32_t tail = (log != nullptr) ? log->tail_id() : 0U;
+    const uint32_t max_items = std::clamp<uint32_t>(limit, 1U, 32U);
+
+    size_t pos = 0;
+    const int hdr_n = std::snprintf(b, cap, "{\"epoch\":%u,\"latest_id\":%lu,\"entries\":[",
+                                    epoch, static_cast<unsigned long>(head));
+    if (hdr_n < 0 || static_cast<size_t>(hdr_n) >= cap) {
+        return 0;
+    }
+    pos = static_cast<size_t>(hdr_n);
+
+    uint32_t emitted = 0;
+    uint32_t last_id = since_id;
+    if (log != nullptr && head > 0) {
+        uint32_t cur = std::max<uint32_t>(tail, since_id + 1U);
+        if (last_id < tail - 1U) {
+            last_id = tail - 1U;
+        }
+        char entry_buf[kMaxWsLogJsonSize];
+        while (cur <= head && emitted < max_items) {
+            core::GameLogEntry e{};
+            if (!log->get_entry(cur, e)) {
+                ++cur;
+                continue;
+            }
+            const size_t en = format_log_entry_body(false, epoch, e, entry_buf);
+            // Reserve 48 bytes for `,"next_since":...,"has_more":true}` trailer
+            if (en == 0 || (pos + en + 52U) >= cap) {
+                break;
+            }
+            if (emitted > 0) {
+                b[pos++] = ',';
+            }
+            std::memcpy(b + pos, entry_buf, en);
+            pos += en;
+            last_id = e.id;
+            ++emitted;
+            ++cur;
+        }
+    }
+
+    const bool has_more = (head > 0 && last_id < head);
+    const uint32_t next_since = (head == 0) ? 0U : last_id;
+    const int tr_n = std::snprintf(
+        b + pos, cap - pos,
+        "],\"next_since\":%lu,\"has_more\":%s}",
+        static_cast<unsigned long>(next_since), has_more ? "true" : "false");
+    if (tr_n < 0 || pos + static_cast<size_t>(tr_n) >= cap) {
+        return 0;
+    }
+    pos += static_cast<size_t>(tr_n);
+    return pos;
+}
+
 } // namespace web
