@@ -172,5 +172,123 @@ public:
         }
         (void)kTouchInt;
     }
+
+    const hal::BoardCapabilities& capabilities() const override { return caps_; }
+
+    hal::InputSnapshot poll_input() override {
+        init_peripherals();
+        hal::InputSnapshot snap{};
+        portENTER_CRITICAL(&g_rot_mux);
+        snap.encoder_delta = static_cast<int16_t>(g_rot_decoder.take_pending_delta());
+        portEXIT_CRITICAL(&g_rot_mux);
+
+        if (bat_adc_ready_) {
+            const uint64_t now_ms = static_cast<uint64_t>(esp_timer_get_time() / 1000LL);
+            if (!bat_sampled_ || (now_ms - last_bat_ms_) >= hal::BatteryMonitor::kDefaultSampleIntervalMs) {
+                last_bat_ms_ = now_ms;
+                bat_sampled_ = true;
+                int raw = 0;
+                if (adc_oneshot_read(adc_handle_, bat_chan_, &raw) == ESP_OK) {
+                    int mv = 0;
+                    if (adc_cali_handle_ != nullptr && adc_cali_raw_to_voltage(adc_cali_handle_, raw, &mv) == ESP_OK) {
+                        bat_mon_.update_adc_mv(static_cast<uint16_t>(mv > 0 ? mv : 0));
+                    } else {
+                        const uint16_t est_mv = static_cast<uint16_t>((std::max(raw, 0) * 3300) / 4095);
+                        bat_mon_.update_adc_mv(est_mv);
+                    }
+                }
+            }
+        }
+
+        if (g_touch_dev != nullptr) {
+            uint8_t reg = 0x02;
+            uint8_t data[5]{};
+            if (i2c_master_transmit_receive(g_touch_dev, &reg, 1, data, sizeof(data), 10) == ESP_OK) {
+                const uint8_t points = data[0] & 0x0FU;
+                if (points > 0) {
+                    snap.touch_pressed = true;
+                    snap.touch_x = static_cast<uint16_t>(((data[1] & 0x0FU) << 8) | data[2]);
+                    snap.touch_y = static_cast<uint16_t>(((data[3] & 0x0FU) << 8) | data[4]);
+                }
+            }
+        }
+        last_touch_pressed_ = snap.touch_pressed;
+        if (snap.touch_pressed) {
+            last_touch_x_ = snap.touch_x;
+            last_touch_y_ = snap.touch_y;
+        }
+        return snap;
+    }
+
+    void play_haptic(hal::HapticEffect effect) override {
+        if (g_haptic_dev == nullptr) return;
+        const uint8_t wf = (effect == hal::HapticEffect::AlertDouble) ? 14U
+                         : (effect == hal::HapticEffect::CommitBump) ? 10U : 1U;
+        const uint8_t seq[2] = {0x04, wf};
+        const uint8_t go[2] = {0x0C, 0x01};
+        (void)i2c_master_transmit(g_haptic_dev, seq, 2, 10);
+        (void)i2c_master_transmit(g_haptic_dev, go, 2, 10);
+    }
+
+    uint8_t battery_percent() const override { return bat_mon_.soc_percent(); }
+    bool is_charging() const override { return false; }
+
+    void set_backlight(uint8_t pct) override {
+        gpio_set_level(kLcdBl, pct > 0 ? 1 : 0);
+    }
+
+    void set_battery_trim_mv(int16_t trim_mv) override {
+        bat_mon_.set_trim_mv(trim_mv);
+    }
+
+    bool consume_low_battery_checkpoint() override {
+        return bat_mon_.consume_low_battery_checkpoint_trigger();
+    }
+
+    hal::BoardDiagSnapshot diag_snapshot() const override {
+        hal::BoardDiagSnapshot d{};
+        d.raw_vbat_mv = bat_mon_.raw_mv();
+        d.filtered_vbat_mv = bat_mon_.filtered_mv();
+        d.soc_pct = bat_mon_.soc_percent();
+        d.adc_trim_mv = bat_mon_.trim_mv();
+        portENTER_CRITICAL(&g_rot_mux);
+        d.cw_steps = g_rot_decoder.cw_steps();
+        d.ccw_steps = g_rot_decoder.ccw_steps();
+        d.rejected_glitches = g_rot_decoder.rejected_glitches();
+        portEXIT_CRITICAL(&g_rot_mux);
+        d.raw_touch_x = last_touch_x_;
+        d.raw_touch_y = last_touch_y_;
+        d.touch_pressed = last_touch_pressed_;
+        d.min_free_internal_ram = static_cast<uint32_t>(esp_get_minimum_free_heap_size());
+        return d;
+    }
+
+private:
+    hal::BoardCapabilities caps_{};
+    bool inited_{false};
+    adc_oneshot_unit_handle_t adc_handle_{nullptr};
+    adc_cali_handle_t adc_cali_handle_{nullptr};
+    adc_channel_t bat_chan_{ADC_CHANNEL_0};
+    bool bat_adc_ready_{false};
+    bool bat_sampled_{false};
+    uint64_t last_bat_ms_{0};
+    hal::BatteryMonitor bat_mon_{5, 2};
+    uint16_t last_touch_x_{0};
+    uint16_t last_touch_y_{0};
+    bool last_touch_pressed_{false};
+};
+
+class EspNvsStore final : public hal::INvsStore {
+public:
+    bool load_pod_pin(uint16_t& out_pin) override {
+        nvs_handle_t h = 0;
+        if (nvs_open("cmd_pod", NVS_READONLY, &h) != ESP_OK) return false;
+        uint16_t val = 0;
+        const esp_err_t err = nvs_get_u16(h, "pod_pin", &val);
+        nvs_close(h);
+        if (err != ESP_OK || val > 9999U) return false;
+        out_pin = val;
+        return true;
+    }
 } // namespace
 } // namespace hal
