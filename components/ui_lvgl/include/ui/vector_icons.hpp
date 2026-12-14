@@ -489,4 +489,116 @@ inline void draw_rng_coin_art(lv_layer_t* layer, const RngArtSpec* spec, int32_t
     lv_draw_rect(layer, &coin, &inner);
 }
 
+inline void draw_rng_d6_art(lv_layer_t* layer, const RngArtSpec* spec, int32_t sz,
+                            float cx, float cy, float r) {
+    const int32_t half = static_cast<int32_t>(std::lround(r * 0.78f));
+    lv_draw_rect_dsc_t box;
+    lv_draw_rect_dsc_init(&box);
+    box.bg_color = lv_color_hex(0x162238U);
+    box.bg_opa = LV_OPA_COVER;
+    box.border_color = lv_color_hex(spec->settled ? 0x38BDF8U : 0x94A3B8U);
+    box.border_width = std::max<int32_t>(2, sz / 32);
+    box.border_opa = LV_OPA_COVER;
+    box.radius = std::max<int32_t>(8, sz / 9);
+    lv_area_t body{
+        static_cast<int32_t>(std::lround(cx)) - half,
+        static_cast<int32_t>(std::lround(cy)) - half,
+        static_cast<int32_t>(std::lround(cx)) + half,
+        static_cast<int32_t>(std::lround(cy)) + half
+    };
+    lv_draw_rect(layer, &box, &body);
+
+    const uint8_t face = std::clamp<uint8_t>(spec->display_val, 1U, 6U);
+    const float off = static_cast<float>(half) * 0.48f;
+    const int32_t pr = std::max<int32_t>(4, half / 6);
+    lv_draw_rect_dsc_t pip;
+    lv_draw_rect_dsc_init(&pip);
+    pip.bg_color = lv_color_hex(face == 6 ? 0xFACC15U : 0xF8FAFCU);
+    pip.bg_opa = LV_OPA_COVER;
+    pip.radius = LV_RADIUS_CIRCLE;
+
+    auto draw_pip = [&](float px_off, float py_off) {
+        const int32_t px = static_cast<int32_t>(std::lround(cx + px_off));
+        const int32_t py = static_cast<int32_t>(std::lround(cy + py_off));
+        lv_area_t pa{px - pr, py - pr, px + pr, py + pr};
+        lv_draw_rect(layer, &pip, &pa);
+    };
+    if (face == 1 || face == 3 || face == 5) {
+        draw_pip(0.0f, 0.0f);
+    }
+    if (face >= 2) {
+        draw_pip(-off, -off);
+        draw_pip(off, off);
+    }
+    if (face >= 4) {
+        draw_pip(off, -off);
+        draw_pip(-off, off);
+    }
+    if (face == 6) {
+        draw_pip(-off, 0.0f);
+        draw_pip(off, 0.0f);
+    }
+}
+
+inline void draw_rng_first_player_art(lv_layer_t* layer, const RngArtSpec* spec, int32_t sz,
+                                      float cx, float cy, float r) {
+    const uint32_t seat_col = seat_color_hex(spec->display_val);
+    lv_draw_arc_dsc_t arc;
+    lv_draw_arc_dsc_init(&arc);
+    arc.color = lv_color_hex(seat_col);
+    arc.width = std::max<int32_t>(4, sz / 16);
+    arc.start_angle = 0;
+    arc.end_angle = 360;
+    arc.center.x = static_cast<int32_t>(std::lround(cx));
+    arc.center.y = static_cast<int32_t>(std::lround(cy));
+    arc.radius = static_cast<uint16_t>(std::max<int32_t>(10, static_cast<int32_t>(std::lround(r * 0.90f))));
+    arc.opa = LV_OPA_COVER;
+    lv_draw_arc(layer, &arc);
+
+    arc.width = std::max<int32_t>(2, sz / 32);
+    arc.radius = static_cast<uint16_t>(std::max<int32_t>(6, static_cast<int32_t>(std::lround(r * 0.68f))));
+    arc.opa = LV_OPA_70;
+    lv_draw_arc(layer, &arc);
+}
+
+inline void draw_rng_art_event_cb(lv_event_t* e) {
+    lv_obj_t* obj = lv_event_get_target_obj(e);
+    const auto* spec = static_cast<const RngArtSpec*>(lv_obj_get_user_data(obj));
+    if (spec == nullptr || spec->kind == core::RngKind::None) {
+        return;
+    }
+
+    lv_layer_t* layer = lv_event_get_layer(e);
+    lv_area_t area{};
+    lv_obj_get_coords(obj, &area);
+    const int32_t w = lv_area_get_width(&area);
+    const int32_t h = lv_area_get_height(&area);
+    const int32_t sz = std::min(w, h);
+    if (sz < 24) {
+        return;
+    }
+
+    const float cx = static_cast<float>(area.x1) + static_cast<float>(w) * 0.5f;
+    const float cy = static_cast<float>(area.y1) + static_cast<float>(h) * 0.5f;
+    const float r = static_cast<float>(sz) * 0.44f;
+
+    switch (spec->kind) {
+        case core::RngKind::D20:
+            draw_rng_d20_art(layer, spec, sz, cx, cy, r);
+            break;
+        case core::RngKind::Coin:
+            draw_rng_coin_art(layer, spec, sz, cx, cy, r);
+            break;
+        case core::RngKind::D6:
+            draw_rng_d6_art(layer, spec, sz, cx, cy, r);
+            break;
+        case core::RngKind::FirstPlayer:
+            draw_rng_first_player_art(layer, spec, sz, cx, cy, r);
+            break;
+        case core::RngKind::None:
+        default:
+            break;
+    }
+}
+
 } // namespace ui
