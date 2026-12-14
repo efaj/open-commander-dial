@@ -105,11 +105,24 @@ private:
     };
 
     void build_widgets();
+    void build_opponent_arc_widgets();
+    void build_main_hub_widgets();
+    void build_subview_modal_widgets();
+    void build_alert_and_overlay_widgets();
     void handle_input(uint64_t now_ms);
+    bool handle_rng_overlay_input(const hal::InputSnapshot& in, int32_t tx, int32_t ty, uint64_t now_ms);
+    void handle_bezel_button(const hal::InputSnapshot& in, uint64_t now_ms);
+    void handle_touch_gesture(const hal::InputSnapshot& in, int32_t tx, int32_t ty, uint64_t now_ms);
+    void update_idle_auto_revert(uint64_t now_ms);
     void apply_rotary_steps(int16_t steps, uint64_t now_ms);
     void handle_touch_tap(int32_t x, int32_t y, uint64_t now_ms);
     void handle_touch_long_press(int32_t x, int32_t y, uint64_t now_ms);
     void handle_subview_button_press(int32_t x, int32_t y, uint64_t now_ms);
+    void handle_counters_button(int hit, uint64_t now_ms);
+    void handle_turn_or_newgame_button(int hit, uint64_t now_ms);
+    void handle_pod_or_deck_button(int hit, uint64_t now_ms);
+    void handle_owner_settings_button(int hit, uint64_t now_ms);
+    void handle_ota_or_diag_button(int hit, uint64_t now_ms);
     int opponent_at_polar(float r_pct, float clock_deg) const;
     int dock_pill_at_polar(float r_pct, float clock_deg) const;
 
@@ -117,8 +130,18 @@ private:
     void refresh_ui(uint64_t now_ms);
     void refresh_theme_bg(uint64_t now_ms);
     void refresh_main_hub(uint64_t now_ms);
+    void refresh_main_chips();
+    void refresh_main_alerts(uint64_t now_ms);
     void refresh_opponent_arcs(uint64_t now_ms);
     void refresh_subview(uint64_t now_ms);
+    void set_sub_button(uint8_t idx, int32_t x_off, int32_t y_off, int32_t w, int32_t h,
+                        const char* txt, uint32_t bg_hex, uint32_t border_hex,
+                        VectorIconKind icon = VectorIconKind::None, uint32_t icon_fg = 0xF8FAFCU);
+    void refresh_counters_subview();
+    void refresh_turn_or_newgame_subview(uint64_t now_ms);
+    void refresh_pod_or_deck_subview(uint64_t now_ms);
+    void refresh_owner_settings_subview();
+    void refresh_ota_or_diag_subview();
     void refresh_rng_overlay(uint64_t now_ms);
     void refresh_victory_overlay(uint64_t now_ms);
     void update_qr_payload();
