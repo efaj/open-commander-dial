@@ -1680,4 +1680,126 @@ bool CommanderEngine::apply_remote_beacon(const BeaconInfo& beacon, uint64_t now
     }
     return true;
 }
+
+bool CommanderEngine::apply_remote_hello(const HelloInfo& hello, uint64_t now_ms) {
+    if (hello.pod_id != pod_id_ || hello.node_id == node_id_) {
+        return false;
+    }
+    update_peer_presence(hello.node_id, hello.preferred_seat, 0x0F, FieldKind::None, now_ms);
+    if (is_host_) {
+        assign_or_find_lease(hello.node_id, hello.preferred_seat, now_ms);
+        dirty_sync_ = true;
+        for (uint8_t s = 0; s < kMaxSeats; ++s) {
+            if (seat_profiles_[s].profile_rev != 0 &&
+                (s != hello.preferred_seat || seat_profiles_[s].owner_node_id != 0)) {
+                dirty_profile_mask_ |= static_cast<uint8_t>(1U << s);
+            }
+        }
+    }
+    return true;
+}
+
+int16_t CommanderEngine::seat_life(uint8_t seat) const {
+    return (seat < kMaxSeats) ? life_[seat].value : 0;
+}
+
+int16_t CommanderEngine::seat_life_display(uint8_t seat, uint64_t now_ms) const {
+    if (seat >= kMaxSeats) {
+        return 0;
+    }
+    for (uint8_t i = 0; i < kMaxGestures; ++i) {
+        const GestureSlot& g = gestures_[i];
+        if (g.active && g.kind == FieldKind::Life && g.seat == seat &&
+            (now_ms - g.last_input_ms) <= kGestureLockMs) {
+            return static_cast<int16_t>(clamp_field_value(FieldKind::Life, g.anchor_value + g.pending_delta));
+        }
+    }
+    return life_[seat].value;
+}
+
+int16_t CommanderEngine::seat_delta_preview(uint8_t seat, uint64_t now_ms) const {
+    if (seat >= kMaxSeats) {
+        return 0;
+    }
+    const DeltaPreview& p = life_previews_[seat];
+    if (p.delta == 0 || (now_ms - p.last_edit_ms) > kDeltaPreviewMs) {
+        return 0;
+    }
+    return p.delta;
+}
+
+const CountersRegister& CommanderEngine::seat_counters(uint8_t seat) const {
+    static const CountersRegister kEmpty{};
+    return (seat < kMaxSeats) ? counters_[seat] : kEmpty;
+}
+
+const CmdDmgRegister& CommanderEngine::cmd_damage(uint8_t target_seat, uint8_t source_seat) const {
+    static const CmdDmgRegister kEmpty{};
+    return (target_seat < kMaxSeats && source_seat < kMaxSeats) ? cmd_dmg_[target_seat][source_seat] : kEmpty;
+}
+
+uint16_t CommanderEngine::total_cmd_damage(uint8_t target_seat, uint8_t source_seat) const {
+    if (target_seat >= kMaxSeats || source_seat >= kMaxSeats) {
+        return 0;
+    }
+    const CmdDmgRegister& r = cmd_dmg_[target_seat][source_seat];
+    return static_cast<uint16_t>(r.primary) + static_cast<uint16_t>(r.partner);
+}
+
+bool CommanderEngine::is_seat_lethal_cmd(uint8_t seat) const {
+    if (seat >= kMaxSeats) {
+        return false;
+    }
+    for (uint8_t src = 0; src < table_cfg_.seat_count; ++src) {
+        const CmdDmgRegister& r = cmd_dmg_[seat][src];
+        if (r.primary >= kLethalCmdrDamage || r.partner >= kLethalCmdrDamage) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CommanderEngine::is_seat_at_lethal(uint8_t seat) const {
+    if (seat >= table_cfg_.seat_count || seat >= kMaxSeats) {
+        return false;
+    }
+    return life_[seat].value <= 0 || counters_[seat].poison >= kLethalPoison || is_seat_lethal_cmd(seat);
+}
+
+bool CommanderEngine::is_seat_ko(uint8_t seat) const {
+    if (seat >= table_cfg_.seat_count || seat >= kMaxSeats) {
+        return false;
+    }
+    return counters_[seat].is_ko;
+}
+
+bool CommanderEngine::is_seat_eliminated(uint8_t seat) const {
+    if (seat >= kMaxSeats) {
+        return true;
+    }
+    return counters_[seat].is_ko || is_seat_at_lethal(seat);
+}
+
+bool CommanderEngine::has_active_gesture_for_seat(uint8_t seat, uint64_t now_ms) const {
+    for (uint8_t i = 0; i < kMaxGestures; ++i) {
+        const GestureSlot& g = gestures_[i];
+        if (g.active && g.seat == seat && (now_ms - g.last_input_ms) <= kGestureLockMs) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CommanderEngine::seat_needs_lethal_prompt(uint8_t seat, uint64_t now_ms) const {
+    if (seat >= table_cfg_.seat_count || seat >= kMaxSeats) {
+        return false;
+    }
+    if (counters_[seat].is_ko || !is_seat_at_lethal(seat)) {
+        return false;
+    }
+    if (has_active_gesture_for_seat(seat, now_ms)) {
+        return false;
+    }
+    return ((lethal_suppressed_mask_ >> seat) & 1U) == 0U;
+}
 } // namespace core
