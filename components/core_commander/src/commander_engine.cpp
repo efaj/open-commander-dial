@@ -1231,4 +1231,77 @@ uint8_t CommanderEngine::seat_presence_mask() const {
     }
     return mask;
 }
+
+StateSnapshot CommanderEngine::export_snapshot(uint64_t now_ms) const {
+    StateSnapshot s{};
+    s.pod_id = pod_id_;
+    s.game_epoch = game_epoch_;
+    s.sender_node_id = node_id_;
+    s.writer_slot = writer_slot_;
+    s.sender_is_host = is_host_;
+    s.focus_seat = local_focus_seat_;
+    s.focus_field = local_focus_field_;
+    s.seat_presence_mask = seat_presence_mask();
+
+    s.table_cfg = table_cfg_;
+    s.monarch = monarch_;
+    s.initiative = initiative_;
+    s.turn = turn_;
+    s.live_turn_elapsed_sec = live_turn_elapsed_sec(now_ms);
+    s.storm = storm_;
+    s.day_night = day_night_;
+    s.rng = rng_;
+
+    for (uint8_t i = 0; i < kMaxSeats; ++i) {
+        s.life[i] = life_[i];
+        s.counters[i] = counters_[i];
+        for (uint8_t j = 0; j < kMaxSeats; ++j) {
+            s.cmd_dmg[i][j] = cmd_dmg_[i][j];
+        }
+    }
+    return s;
+}
+
+BeaconInfo CommanderEngine::export_beacon(uint8_t wifi_channel, uint64_t now_ms) const {
+    BeaconInfo b{};
+    b.pod_id = pod_id_;
+    b.game_epoch = game_epoch_;
+    b.host_node_id = node_id_;
+    b.writer_slot = writer_slot_;
+    b.wifi_channel = wifi_channel;
+    b.seat_presence_mask = seat_presence_mask();
+    b.live_turn_elapsed_sec = live_turn_elapsed_sec(now_ms);
+    for (uint8_t i = 0; i < kMaxWriters; ++i) {
+        b.slot_leases[i] = slot_leases_[i];
+        b.slot_home_seat[i] = slot_home_seat_[i];
+    }
+    for (uint8_t i = 0; i < kMaxSeats; ++i) {
+        b.seat_profile_rev[i] = seat_profiles_[i].profile_rev;
+    }
+    return b;
+}
+
+HelloInfo CommanderEngine::export_hello(uint8_t cap_flags) const {
+    HelloInfo h{};
+    h.pod_id = pod_id_;
+    h.game_epoch = game_epoch_;
+    h.node_id = node_id_;
+    h.preferred_seat = home_seat_;
+    h.capabilities_flags = cap_flags;
+    return h;
+}
+
+struct CommanderEngine::RemoteSyncBaseline {
+    uint8_t prev_monarch{kNoSeat};
+    uint8_t prev_init{kNoSeat};
+    TurnRegister prev_turn{};
+    uint16_t prev_turn_elapsed_sec{0};
+    uint8_t prev_storm{0};
+    DayNight prev_dn{DayNight::None};
+    TableRngRegister prev_rng{};
+    bool prev_ko[kMaxSeats]{};
+    int16_t prev_life[kMaxSeats]{};
+    CountersRegister prev_ctr[kMaxSeats]{};
+    CmdDmgRegister prev_cmd[kMaxSeats][kMaxSeats]{};
+};
 } // namespace core
