@@ -121,4 +121,114 @@ void CommanderEngine::set_home_seat(uint8_t seat) {
         project_owner_to_seat(local_turn_anchor_ms_, false);
     }
 }
+
+void CommanderEngine::set_local_focus(uint8_t seat, FieldKind field) {
+    local_focus_seat_ = (seat < kMaxSeats) ? seat : 0x0FU;
+    local_focus_field_ = field;
+}
+
+void CommanderEngine::reset_registers(uint8_t seat_count, int16_t starting_life) {
+    const uint8_t clamped_seats = std::clamp(seat_count, kMinSeats, kMaxSeats);
+    const int16_t clamped_life = normalize_starting_life(starting_life);
+
+    table_cfg_.seat_count = clamped_seats;
+    table_cfg_.starting_life = clamped_life;
+    table_cfg_.stamp = 0;
+
+    monarch_ = FlagSeatRegister{kNoSeat, 0};
+    initiative_ = FlagSeatRegister{kNoSeat, 0};
+    turn_ = TurnRegister{0, false, 0, 0, 0};
+    storm_ = StormRegister{0, 0};
+    day_night_ = DayNightRegister{DayNight::None, 0};
+    rng_ = TableRngRegister{0, RngKind::None, 0, 0};
+
+    for (uint8_t s = 0; s < kMaxSeats; ++s) {
+        life_[s] = LifeRegister{clamped_life, 0};
+        counters_[s] = CountersRegister{};
+        life_previews_[s] = DeltaPreview{};
+        for (uint8_t src = 0; src < kMaxSeats; ++src) {
+            cmd_dmg_[s][src] = CmdDmgRegister{0, 0, 0};
+        }
+    }
+    lethal_suppressed_mask_ = 0;
+    victory_winner_seat_ = kNoSeat;
+    victory_latched_ = false;
+    victory_dismissed_ = false;
+    clear_all_gestures();
+}
+
+void CommanderEngine::ensure_active_epoch() {
+    if (game_epoch_ == 0) {
+        game_epoch_ = 1;
+    }
+}
+
+uint16_t CommanderEngine::next_stamp(uint16_t current_stamp) {
+    const uint16_t cur_seq = stamp_seq(current_stamp);
+    const uint16_t next = (cur_seq == 0 || cur_seq >= kMaxStampSeq)
+                              ? 1U
+                              : static_cast<uint16_t>(cur_seq + 1U);
+    return pack_stamp(next, writer_slot_);
+}
+
+int32_t CommanderEngine::clamp_field_value(FieldKind kind, int32_t raw) const {
+    switch (kind) {
+        case FieldKind::Life:
+            return std::clamp<int32_t>(raw, kMinLife, kMaxLife);
+        case FieldKind::CmdPrimary:
+        case FieldKind::CmdPartner:
+            return std::clamp<int32_t>(raw, 0, 255);
+        case FieldKind::TaxPrimary:
+        case FieldKind::TaxPartner:
+            return std::clamp<int32_t>(raw, 0, 15);
+        case FieldKind::Poison:
+        case FieldKind::Rad:
+            return std::clamp<int32_t>(raw, 0, 31);
+        case FieldKind::Energy:
+            return std::clamp<int32_t>(raw, 0, 127);
+        case FieldKind::Experience:
+        case FieldKind::Storm:
+            return std::clamp<int32_t>(raw, 0, 63);
+        case FieldKind::RingTier:
+        case FieldKind::Speed:
+            return std::clamp<int32_t>(raw, 0, 4);
+        default:
+            return raw;
+    }
+}
+
+int32_t CommanderEngine::read_field_value(FieldKind kind, uint8_t seat, uint8_t sub) const {
+    if (kind == FieldKind::Storm) {
+        return storm_.count;
+    }
+    if (seat >= kMaxSeats || sub >= kMaxSeats) {
+        return 0;
+    }
+    switch (kind) {
+        case FieldKind::Life:
+            return life_[seat].value;
+        case FieldKind::CmdPrimary:
+            return cmd_dmg_[seat][sub].primary;
+        case FieldKind::CmdPartner:
+            return cmd_dmg_[seat][sub].partner;
+        case FieldKind::TaxPrimary:
+            return counters_[seat].tax_primary_steps;
+        case FieldKind::TaxPartner:
+            return counters_[seat].tax_partner_steps;
+        case FieldKind::Poison:
+            return counters_[seat].poison;
+        case FieldKind::Energy:
+            return counters_[seat].energy;
+        case FieldKind::Rad:
+            return counters_[seat].rad;
+        case FieldKind::Experience:
+            return counters_[seat].experience;
+        case FieldKind::RingTier:
+            return counters_[seat].ring_tier;
+        case FieldKind::Speed:
+            return counters_[seat].speed;
+        default:
+            return 0;
+    }
+}
 } // namespace core
