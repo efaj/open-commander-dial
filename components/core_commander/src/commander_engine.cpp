@@ -1497,4 +1497,81 @@ void CommanderEngine::log_remote_coalesced_diffs(const RemoteSyncBaseline& prev,
         log_field_coalesced(FieldKind::Storm, 0, 0, prev.prev_storm, storm_.count, now_ms);
     }
 }
+
+void CommanderEngine::log_remote_discrete_events(const RemoteSyncBaseline& prev, bool monarch_updated,
+                                                 bool init_updated, bool turn_updated, bool dn_updated,
+                                                 bool rng_updated, uint64_t now_ms) {
+    if (monarch_updated && monarch_.seat != prev.prev_monarch) {
+        event_log_->record_discrete(LogEventKind::MonarchChange, monarch_.seat, 0,
+                                    prev.prev_monarch == kNoSeat ? -1 : static_cast<int16_t>(prev.prev_monarch),
+                                    monarch_.seat == kNoSeat ? -1 : static_cast<int16_t>(monarch_.seat), now_ms);
+    }
+    if (init_updated && initiative_.seat != prev.prev_init) {
+        event_log_->record_discrete(LogEventKind::InitiativeChange, initiative_.seat, 0,
+                                    prev.prev_init == kNoSeat ? -1 : static_cast<int16_t>(prev.prev_init),
+                                    initiative_.seat == kNoSeat ? -1 : static_cast<int16_t>(initiative_.seat), now_ms);
+    }
+    for (uint8_t i = 0; i < kMaxSeats; ++i) {
+        if (counters_[i].citys_blessing != prev.prev_ctr[i].citys_blessing) {
+            event_log_->record_discrete(LogEventKind::CitysBlessing, i, 0,
+                                        prev.prev_ctr[i].citys_blessing ? 1 : 0,
+                                        counters_[i].citys_blessing ? 1 : 0, now_ms);
+        }
+        if (counters_[i].is_ko != prev.prev_ko[i]) {
+            event_log_->record_discrete(
+                counters_[i].is_ko ? LogEventKind::PlayerEliminated : LogEventKind::PlayerRevived,
+                i, counters_[i].is_ko ? 0U : 2U, prev.prev_ko[i] ? 1 : 0, counters_[i].is_ko ? 1 : 0, now_ms);
+        }
+    }
+    if (dn_updated && day_night_.state != prev.prev_dn) {
+        event_log_->record_discrete(LogEventKind::DayNightChange, kNoSeat, 0,
+                                    static_cast<int16_t>(prev.prev_dn), static_cast<int16_t>(day_night_.state), now_ms);
+    }
+    const bool rng_first = (rng_updated && rng_.stamp != prev.prev_rng.stamp && rng_.kind == RngKind::FirstPlayer);
+    if (turn_updated && !rng_first) {
+        const bool is_turn_pass = (turn_.active_seat != prev.prev_turn.active_seat) ||
+                                  (!turn_.is_paused && turn_.is_paused == prev.prev_turn.is_paused &&
+                                   turn_.base_elapsed_sec == 0 && turn_.picker_nonce == prev.prev_turn.picker_nonce);
+        if (is_turn_pass) {
+            event_log_->record_discrete(LogEventKind::TurnPass, turn_.active_seat, prev.prev_turn.active_seat,
+                                        static_cast<int16_t>(std::min<uint16_t>(prev.prev_turn_elapsed_sec, 32767U)),
+                                        static_cast<int16_t>(turn_.active_seat), now_ms);
+        }
+    }
+    if (rng_updated && rng_.stamp != prev.prev_rng.stamp && rng_.kind != RngKind::None) {
+        if (rng_.kind == RngKind::Coin) {
+            event_log_->record_discrete(LogEventKind::CoinFlip, rng_.actor_seat, 0, 0, rng_.result, now_ms);
+        } else if (rng_.kind == RngKind::D6 || rng_.kind == RngKind::D20) {
+            const uint8_t sides = (rng_.kind == RngKind::D6) ? 6U : 20U;
+            event_log_->record_discrete(LogEventKind::DiceRoll, rng_.actor_seat, sides, 0, rng_.result, now_ms);
+        } else if (rng_.kind == RngKind::FirstPlayer) {
+            event_log_->record_discrete(LogEventKind::FirstPlayer, rng_.result, rng_.actor_seat,
+                                        static_cast<int16_t>(prev.prev_turn.active_seat),
+                                        static_cast<int16_t>(rng_.result), now_ms);
+        }
+    }
+}
+
+void CommanderEngine::refresh_max_observed_seq() {
+    auto track_seq = [this](uint16_t s) {
+        const uint16_t sq = stamp_seq(s);
+        if (seq_is_newer(sq, max_observed_seq_)) {
+            max_observed_seq_ = sq;
+        }
+    };
+    track_seq(table_cfg_.stamp);
+    track_seq(monarch_.stamp);
+    track_seq(initiative_.stamp);
+    track_seq(turn_.stamp);
+    track_seq(storm_.stamp);
+    track_seq(day_night_.stamp);
+    track_seq(rng_.stamp);
+    for (uint8_t i = 0; i < kMaxSeats; ++i) {
+        track_seq(life_[i].stamp);
+        track_seq(counters_[i].stamp);
+        for (uint8_t j = 0; j < kMaxSeats; ++j) {
+            track_seq(cmd_dmg_[i][j].stamp);
+        }
+    }
+}
 } // namespace core
