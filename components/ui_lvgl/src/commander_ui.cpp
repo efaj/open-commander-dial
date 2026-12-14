@@ -128,4 +128,119 @@ struct HomeChipItem {
 };
 
 } // namespace
+
+void CommanderUi::init(hal::IBoardHal& hal, core::CommanderEngine& engine, hal::INvsStore* nvs,
+                       uint64_t now_ms, lv_display_t* disp) {
+    hal_ = &hal;
+    engine_ = &engine;
+    nvs_ = nvs;
+    disp_ = (disp != nullptr) ? disp : lv_display_get_default();
+
+    const auto& cfg = engine_->owner_config();
+    const auto& caps = hal_->capabilities();
+    dia_ = std::min(caps.screen_width, caps.screen_height);
+    cx_ = static_cast<int32_t>(caps.screen_width / 2);
+    cy_ = static_cast<int32_t>(caps.screen_height / 2);
+    typo_ = select_typography(dia_);
+
+    editing_seat_ = engine_->home_seat();
+    cmdr_src_seat_ = static_cast<uint8_t>((editing_seat_ + 1U) % engine_->seat_count());
+    draft_pin_ = engine_->pod_id();
+    last_activity_ms_ = now_ms;
+    last_seen_rng_epoch_ = engine_->game_epoch();
+    last_seen_rng_stamp_ = engine_->table_rng().stamp;
+    last_turn_epoch_ = engine_->game_epoch();
+    last_turn_seat_ = engine_->turn().active_seat;
+    last_rot_ = cfg.hw.rotation;
+    is_dimmed_ = false;
+    wake_swallow_touch_ = false;
+    rng_overlay_active_ = false;
+    holding_reset_ = false;
+    reset_hint_until_ms_ = 0;
+
+    set_backlight_if_changed(cfg.hw.dim.active_brightness_pct);
+    build_widgets();
+    refresh_ui(now_ms);
+}
+
+void CommanderUi::emit_haptic(hal::HapticEffect effect) {
+    if (hal_ == nullptr || engine_ == nullptr) return;
+    const auto lvl = engine_->owner_config().hw.haptic_level;
+    if (lvl == core::HapticLevel::Off) {
+        return;
+    }
+    if (lvl == core::HapticLevel::LightTick && effect == hal::HapticEffect::DetentCrisp) {
+        hal_->play_haptic(hal::HapticEffect::TickLight);
+        return;
+    }
+    hal_->play_haptic(effect);
+}
+
+void CommanderUi::set_backlight_if_changed(uint8_t pct) {
+    if (hal_ != nullptr && current_bl_pct_ != pct) {
+        current_bl_pct_ = pct;
+        hal_->set_backlight(pct);
+    }
+}
+
+void CommanderUi::format_seat_short(uint8_t seat, char* out, size_t cap) const {
+    if (cap == 0) return;
+    out[0] = '\0';
+    if (engine_ == nullptr || seat >= core::kMaxSeats) {
+        std::snprintf(out, cap, "P1");
+        return;
+    }
+    const auto& prof = engine_->seat_profile(seat);
+    if (prof.nickname[0] != '\0') {
+        size_t i = 0;
+        for (; i + 1 < cap && prof.nickname[i] != '\0'; ++i) {
+            char c = prof.nickname[i];
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            out[i] = c;
+        }
+        out[i] = '\0';
+    } else {
+        std::snprintf(out, cap, "P%u", static_cast<unsigned>(seat + 1U));
+    }
+}
+
+void CommanderUi::format_seat_tag(uint8_t seat, char* out, size_t cap) const {
+    if (cap == 0) return;
+    out[0] = '\0';
+    if (engine_ == nullptr || seat >= core::kMaxSeats) {
+        std::snprintf(out, cap, "P1");
+        return;
+    }
+    const auto& prof = engine_->seat_profile(seat);
+    if (prof.arc_tag[0] != '\0') {
+        std::snprintf(out, cap, "%s", prof.arc_tag);
+    } else if (prof.nickname[0] != '\0') {
+        char derived[5]{};
+        core::derive_arc_tag(prof.nickname, derived);
+        std::snprintf(out, cap, "%s", derived[0] ? derived : "PLR");
+    } else {
+        std::snprintf(out, cap, "P%u", static_cast<unsigned>(seat + 1U));
+    }
+}
+
+void CommanderUi::set_ota_status(const core::OtaStatusSnapshot& st) {
+    ota_status_ = st;
+    if (ota_arc_ != nullptr) {
+        lv_arc_set_value(ota_arc_, st.progress_pct);
+    }
+    if (mode_ == ScreenMode::OtaUpdate) {
+        refresh_subview(last_activity_ms_);
+    }
+}
+
+void CommanderUi::set_join_url(const char* url) {
+    if (url == nullptr) {
+        return;
+    }
+    std::snprintf(join_url_, sizeof(join_url_), "%s", url);
+    if ((mode_ == ScreenMode::PodQr || (mode_ == ScreenMode::OwnerSettings && settings_page_ == 2)) &&
+        qr_obj_ != nullptr) {
+        update_qr_payload();
+    }
+}
 } // namespace ui
