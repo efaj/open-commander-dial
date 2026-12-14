@@ -780,4 +780,125 @@ void CommanderUi::open_rng_overlay(uint64_t now_ms, bool touch_was_down) {
     rng_touch_down_ = false;
     last_activity_ms_ = now_ms;
 }
+
+void CommanderUi::apply_rotary_steps(int16_t steps, uint64_t now_ms) {
+    if (steps == 0) {
+        return;
+    }
+    last_activity_ms_ = now_ms;
+    emit_haptic(hal::HapticEffect::DetentCrisp);
+
+    switch (mode_) {
+        case ScreenMode::MainLife:
+            engine_->adjust_life(editing_seat_, steps, now_ms);
+            break;
+        case ScreenMode::CmdrDamage:
+            engine_->adjust_cmdr_damage(editing_seat_, cmdr_src_seat_, cmdr_partner_slot_, steps, now_ms);
+            break;
+        case ScreenMode::Counters:
+            if (selected_counter_ == core::FieldKind::Storm) {
+                engine_->adjust_storm(steps, now_ms);
+            } else if (selected_counter_ == core::FieldKind::Monarch) {
+                if (steps != 0) engine_->toggle_monarch(editing_seat_, now_ms);
+            } else if (selected_counter_ == core::FieldKind::Initiative) {
+                if (steps != 0) engine_->toggle_initiative(editing_seat_, now_ms);
+            } else if (selected_counter_ == core::FieldKind::CitysBlessing) {
+                if (steps != 0) engine_->toggle_citys_blessing(editing_seat_, now_ms);
+            } else {
+                engine_->adjust_counter(editing_seat_, selected_counter_, steps, now_ms);
+            }
+            break;
+        case ScreenMode::TurnDice:
+            break;
+        case ScreenMode::PodQr:
+            if (editing_pin_) {
+                int digits[4] = {
+                    (draft_pin_ / 1000) % 10,
+                    (draft_pin_ / 100) % 10,
+                    (draft_pin_ / 10) % 10,
+                    draft_pin_ % 10
+                };
+                digits[pin_digit_cursor_] = (digits[pin_digit_cursor_] + steps + 100) % 10;
+                draft_pin_ = static_cast<uint16_t>(digits[0] * 1000 + digits[1] * 100 + digits[2] * 10 + digits[3]);
+            }
+            break;
+        case ScreenMode::DeckSelect:
+            deck_cursor_ = step_deck_cursor(engine_->owner_config(), deck_cursor_, steps);
+            break;
+        case ScreenMode::OtaUpdate:
+        case ScreenMode::Diagnostics:
+        case ScreenMode::ResumeMatch:
+            break;
+        case ScreenMode::OwnerSettings:
+            if (editing_text_mode_ != 0) {
+                const int w = (static_cast<int>(wheel_idx_) + steps) % kCharWheelLen;
+                wheel_idx_ = static_cast<uint8_t>((w < 0) ? (w + kCharWheelLen) : w);
+            }
+            break;
+        case ScreenMode::NewGame:
+            new_game_seats_ = static_cast<uint8_t>(std::clamp<int>(
+                static_cast<int>(new_game_seats_) + steps, core::kMinSeats, core::kMaxSeats));
+            break;
+    }
+}
+
+int CommanderUi::opponent_at_polar(float r_pct, float clock_deg) const {
+    if (r_pct < 62.0f || r_pct > 105.0f) {
+        return -1;
+    }
+    for (uint8_t i = 0; i < opp_count_; ++i) {
+        const float s = opp_start_deg_[i];
+        const float e = opp_end_deg_[i];
+        if (s <= e) {
+            if (clock_deg >= s && clock_deg <= e) return i;
+        } else {
+            if (clock_deg >= s || clock_deg <= e) return i;
+        }
+    }
+    return -1;
+}
+
+int CommanderUi::dock_pill_at_polar(float r_pct, float clock_deg) const {
+    if (r_pct < 55.0f || r_pct > 105.0f) {
+        return -1;
+    }
+    if (clock_deg >= 193.0f && clock_deg <= 220.0f) return 0; // CTR
+    if (clock_deg > 167.0f && clock_deg < 193.0f) return 1;  // TURN
+    if (clock_deg >= 140.0f && clock_deg <= 167.0f) return 2; // POD
+    return -1;
+}
+
+void CommanderUi::handle_counters_button(int hit, uint64_t now_ms) {
+    if (hit == 0) {
+        apply_rotary_steps(-1, now_ms);
+    } else if (hit == 1) {
+        apply_rotary_steps(1, now_ms);
+    } else if (ctr_page_ == 0) {
+        if (hit == 2) selected_counter_ = core::FieldKind::Poison;
+        else if (hit == 3) selected_counter_ = core::FieldKind::Energy;
+        else if (hit == 4) selected_counter_ = core::FieldKind::Experience;
+        else if (hit == 5) selected_counter_ = core::FieldKind::TaxPrimary;
+        else if (hit == 6) {
+            selected_counter_ = core::FieldKind::Monarch;
+            engine_->toggle_monarch(editing_seat_, now_ms);
+        } else if (hit == 7) {
+            selected_counter_ = core::FieldKind::Initiative;
+            engine_->toggle_initiative(editing_seat_, now_ms);
+        } else if (hit == 8) set_counter_page(1, now_ms);
+        else if (hit == 9) set_screen_mode(ScreenMode::MainLife, now_ms);
+    } else {
+        if (hit == 2) selected_counter_ = core::FieldKind::Rad;
+        else if (hit == 3) selected_counter_ = core::FieldKind::Storm;
+        else if (hit == 4) selected_counter_ = core::FieldKind::RingTier;
+        else if (hit == 5) selected_counter_ = core::FieldKind::TaxPartner;
+        else if (hit == 6) selected_counter_ = core::FieldKind::Speed;
+        else if (hit == 7) {
+            selected_counter_ = core::FieldKind::CitysBlessing;
+            engine_->toggle_citys_blessing(editing_seat_, now_ms);
+        } else if (hit == 8) set_counter_page(0, now_ms);
+        else if (hit == 9) engine_->cycle_day_night(now_ms);
+        else if (hit == 10) set_screen_mode(ScreenMode::MainLife, now_ms);
+    }
+    sync_focus_hint();
+}
 } // namespace ui
