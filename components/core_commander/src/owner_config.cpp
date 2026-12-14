@@ -168,4 +168,92 @@ size_t encode_owner_config_blob(const DeviceOwnerConfig& cfg, std::span<uint8_t>
     write_le16(b + (kOwnerConfigBlobSize - 2), crc);
     return kOwnerConfigBlobSize;
 }
+
+bool decode_owner_config_blob(std::span<const uint8_t> blob, DeviceOwnerConfig& out_cfg) {
+    if (blob.size() < kOwnerConfigBlobSize) {
+        return false;
+    }
+    const uint8_t* b = blob.data();
+    const uint16_t computed = calc_crc16_ccitt({b, kOwnerConfigBlobSize - 2});
+    const uint16_t embedded = read_le16(b + (kOwnerConfigBlobSize - 2));
+    if (computed != embedded) {
+        return false;
+    }
+    if (read_le32(b) != kOwnerBlobMagic || b[4] != kOwnerBlobVersion) {
+        return false;
+    }
+
+    DeviceOwnerConfig decoded{};
+    size_t pos = 5;
+    const uint8_t rev = b[pos++];
+    decoded.profile_rev = (rev == 0) ? 1U : rev;
+
+    char raw_nick[13]{};
+    char raw_tag[5]{};
+    std::memcpy(raw_nick, b + pos, 12); pos += 12;
+    std::memcpy(raw_tag, b + pos, 4); pos += 4;
+    sanitize_ascii_field(raw_nick, decoded.nickname, 12, false);
+    sanitize_ascii_field(raw_tag, decoded.arc_tag, 4, true);
+    if (decoded.arc_tag[0] == '\0' && decoded.nickname[0] != '\0') {
+        derive_arc_tag(decoded.nickname, decoded.arc_tag);
+    }
+
+    const uint8_t col = b[pos++];
+    decoded.preferred_color_id = (col < kMaxPaletteColors) ? col : kAutoColorId;
+
+    const uint8_t th = b[pos++];
+    decoded.theme.style = (th <= static_cast<uint8_t>(ThemeStyle::ChronoTickRing))
+                              ? static_cast<ThemeStyle>(th)
+                              : ThemeStyle::OledBlack;
+    decoded.theme.ambient_turn_pulse = (b[pos++] & 0x01U) != 0U;
+
+    const int8_t slot = static_cast<int8_t>(b[pos++]);
+    decoded.active_deck_slot = (slot >= 0 && slot < static_cast<int8_t>(kMaxDeckPresets)) ? slot : -1;
+
+    const uint8_t rot = b[pos++];
+    decoded.hw.rotation = (rot <= static_cast<uint8_t>(ScreenRotation::Rot270))
+                              ? static_cast<ScreenRotation>(rot)
+                              : ScreenRotation::Rot0;
+    decoded.hw.dim.active_brightness_pct = std::clamp<uint8_t>(b[pos++], 40U, 100U);
+    decoded.hw.dim.dim_brightness_pct = std::clamp<uint8_t>(b[pos++], 5U, 30U);
+    decoded.hw.dim.dim_timeout_sec = read_le16(b + pos); pos += 2;
+    const uint8_t hap = b[pos++];
+    decoded.hw.haptic_level = (hap <= static_cast<uint8_t>(HapticLevel::CrispDetent))
+                                  ? static_cast<HapticLevel>(hap)
+                                  : HapticLevel::CrispDetent;
+    const uint8_t hwf = b[pos++];
+    decoded.hw.turn_alert_haptic = (hwf & 0x01U) != 0U;
+    decoded.hw.rotary.invert_direction = (hwf & 0x02U) != 0U;
+    decoded.hw.rotary.fast_spin_accel = (hwf & 0x04U) != 0U;
+    ++pos; // reserved
+
+    for (uint8_t i = 0; i < kMaxDeckPresets; ++i) {
+        DeckPreset& d = decoded.decks[i];
+        const uint8_t df = b[pos++];
+        d.used = (df & 0x01U) != 0U;
+        d.partner_enabled = (df & 0x02U) != 0U;
+        d.auto_cmdr_life = (df & 0x04U) != 0U;
+        d.mana_mask = static_cast<uint8_t>(b[pos++] & 0x3FU);
+        const uint8_t fk = b[pos++];
+        d.default_counter_focus = (fk <= static_cast<uint8_t>(FieldKind::DayNight))
+                                      ? static_cast<FieldKind>(fk)
+                                      : FieldKind::Poison;
+        char raw_dn[17]{};
+        std::memcpy(raw_dn, b + pos, 16); pos += 16;
+        sanitize_ascii_field(raw_dn, d.deck_name, 16, false);
+        ++pos; // reserved
+    }
+
+    const int16_t raw_trim = static_cast<int16_t>(read_le16(b + pos));
+    pos += 2;
+    decoded.hw.adc_trim_mv = std::clamp<int16_t>(raw_trim, -300, 300);
+
+    if (decoded.active_deck_slot >= 0 && !decoded.decks[decoded.active_deck_slot].used) {
+        decoded.active_deck_slot = -1;
+    }
+
+    out_cfg = decoded;
+    return true;
+}
+
 } // namespace core
