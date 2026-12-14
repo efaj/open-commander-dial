@@ -80,5 +80,105 @@ bool extract_json_int(std::string_view json, std::string_view key, int32_t& out_
     return true;
 }
 
+void decode_log_roles(const core::GameLogEntry& e, int& actor, int& target, unsigned& sub) {
+    actor = (e.seat < core::kMaxSeats) ? static_cast<int>(e.seat) : -1;
+    target = -1;
+    sub = 0;
+
+    switch (e.kind) {
+        case core::LogEventKind::LifeChange:
+            break;
+        case core::LogEventKind::CmdrDamage:
+            actor = static_cast<int>(e.aux & 0x7FU);
+            if (actor >= static_cast<int>(core::kMaxSeats)) actor = -1;
+            target = (e.seat < core::kMaxSeats) ? static_cast<int>(e.seat) : -1;
+            sub = ((e.aux & 0x80U) != 0U) ? 1U : 0U;
+            break;
+        case core::LogEventKind::CounterChange:
+            if (static_cast<core::FieldKind>(e.aux) == core::FieldKind::Storm) {
+                actor = -1;
+            }
+            sub = static_cast<unsigned>(e.aux);
+            break;
+        case core::LogEventKind::MonarchChange:
+        case core::LogEventKind::InitiativeChange:
+            if (e.old_val >= 0 && e.old_val < static_cast<int16_t>(core::kMaxSeats) && e.old_val != e.new_val) {
+                target = static_cast<int>(e.old_val);
+            }
+            break;
+        case core::LogEventKind::CitysBlessing:
+            break;
+        case core::LogEventKind::DayNightChange:
+            actor = -1;
+            break;
+        case core::LogEventKind::TurnPass:
+            actor = (e.aux < core::kMaxSeats) ? static_cast<int>(e.aux) : -1;
+            target = (e.seat < core::kMaxSeats) ? static_cast<int>(e.seat) : -1;
+            break;
+        case core::LogEventKind::CoinFlip:
+            sub = 2U;
+            break;
+        case core::LogEventKind::DiceRoll:
+            sub = static_cast<unsigned>(e.aux);
+            break;
+        case core::LogEventKind::FirstPlayer:
+            if (e.aux < core::kMaxSeats && e.aux != e.seat) {
+                target = static_cast<int>(e.aux);
+            }
+            break;
+        case core::LogEventKind::GameReset:
+            actor = -1;
+            sub = static_cast<unsigned>(e.seat);
+            break;
+        case core::LogEventKind::PlayerEliminated:
+            sub = static_cast<unsigned>(e.aux); // 0=lethal confirm, 1=manual scoop
+            break;
+        case core::LogEventKind::PlayerRevived:
+            sub = 2U;
+            break;
+        default:
+            break;
+    }
+}
+
+size_t format_log_entry_body(bool include_op, uint16_t epoch, const core::GameLogEntry& e, std::span<char> out_buf) {
+    int actor = -1;
+    int target = -1;
+    unsigned sub = 0;
+    decode_log_roles(e, actor, target, sub);
+    int n = 0;
+    if (include_op) {
+        n = std::snprintf(
+            out_buf.data(), out_buf.size(),
+            "{\"op\":\"log\",\"id\":%lu,\"epoch\":%u,\"t\":%lu,\"kind\":%u,\"actor\":%d,\"target\":%d,\"sub\":%u,\"old\":%d,\"new\":%d}",
+            static_cast<unsigned long>(e.id),
+            epoch,
+            static_cast<unsigned long>(e.rel_sec),
+            static_cast<unsigned>(e.kind),
+            actor,
+            target,
+            sub,
+            e.old_val,
+            e.new_val);
+    } else {
+        n = std::snprintf(
+            out_buf.data(), out_buf.size(),
+            "{\"id\":%lu,\"epoch\":%u,\"t\":%lu,\"kind\":%u,\"actor\":%d,\"target\":%d,\"sub\":%u,\"old\":%d,\"new\":%d}",
+            static_cast<unsigned long>(e.id),
+            epoch,
+            static_cast<unsigned long>(e.rel_sec),
+            static_cast<unsigned>(e.kind),
+            actor,
+            target,
+            sub,
+            e.old_val,
+            e.new_val);
+    }
+    if (n < 0 || static_cast<size_t>(n) >= out_buf.size()) {
+        return 0;
+    }
+    return static_cast<size_t>(n);
+}
+
 } // namespace
 } // namespace web
