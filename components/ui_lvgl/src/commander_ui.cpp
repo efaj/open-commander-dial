@@ -2382,4 +2382,101 @@ void CommanderUi::refresh_owner_settings_subview() {
         set_sub_button(0, 0, px_from_pct(dia_, 21.0f), bw, bh, LV_SYMBOL_OK " DONE", 0x1D4ED8U, 0x60A5FAU);
     }
 }
+
+void CommanderUi::refresh_ota_or_diag_subview() {
+    const int32_t bw = px_from_pct(dia_, 23.0f);
+    const int32_t bh = std::max<int32_t>(20, px_from_pct(dia_, 8.5f));
+    const int32_t sm_bw = px_from_pct(dia_, 18.5f);
+    char tbuf[48]{}, vbuf[48]{};
+
+    if (mode_ == ScreenMode::OtaUpdate) {
+        if (ota_arc_ != nullptr) {
+            set_hidden(ota_arc_, false);
+            lv_arc_set_value(ota_arc_, ota_status_.progress_pct);
+        }
+        const auto st = ota_status_.status;
+        if (st == core::OtaCheckStatus::UpdateAvailable) {
+            std::snprintf(tbuf, sizeof(tbuf), "v%s -> v%s", OPEN_DIAL_VERSION_STRING, ota_status_.remote_version);
+            std::snprintf(vbuf, sizeof(vbuf), "NEW");
+        } else if (st == core::OtaCheckStatus::Downloading || st == core::OtaCheckStatus::Verifying) {
+            std::snprintf(tbuf, sizeof(tbuf), "%s",
+                          st == core::OtaCheckStatus::Verifying ? "VERIFY SHA256" : "DOWNLOADING");
+            std::snprintf(vbuf, sizeof(vbuf), "%u%%", ota_status_.progress_pct);
+        } else if (st == core::OtaCheckStatus::InstalledPendingReboot) {
+            std::snprintf(tbuf, sizeof(tbuf), "OTA READY");
+            std::snprintf(vbuf, sizeof(vbuf), "100%%");
+        } else if (st == core::OtaCheckStatus::UpToDate) {
+            std::snprintf(tbuf, sizeof(tbuf), "UP TO DATE");
+            std::snprintf(vbuf, sizeof(vbuf), "v%s", OPEN_DIAL_VERSION_STRING);
+        } else if (st == core::OtaCheckStatus::BoardMismatch || st == core::OtaCheckStatus::ShaMismatch ||
+                   st == core::OtaCheckStatus::Error) {
+            std::snprintf(tbuf, sizeof(tbuf), "%s", ota_status_.message[0] ? ota_status_.message : "OTA ERROR");
+            std::snprintf(vbuf, sizeof(vbuf), "ERR");
+        } else if (st == core::OtaCheckStatus::Checking) {
+            std::snprintf(tbuf, sizeof(tbuf), "CHECKING...");
+            std::snprintf(vbuf, sizeof(vbuf), "...");
+        } else {
+            std::snprintf(tbuf, sizeof(tbuf), "OTA v%s", OPEN_DIAL_VERSION_STRING);
+            std::snprintf(vbuf, sizeof(vbuf), "CHECK");
+        }
+        set_label_if_changed(sub_title_, tbuf);
+        set_label_if_changed(sub_value_, vbuf);
+        set_hidden(sub_value_, false);
+
+        const bool can_install = (st == core::OtaCheckStatus::UpdateAvailable);
+        set_sub_button(0, -px_from_pct(dia_, 14.0f), px_from_pct(dia_, 16.0f), px_from_pct(dia_, 24.5f), bh,
+                       can_install ? "INSTALL" : "CHECK",
+                       can_install ? 0x15803DU : 0x0369A1U, can_install ? 0x4ADE80U : 0x38BDF8U);
+        set_sub_button(1, px_from_pct(dia_, 14.0f), px_from_pct(dia_, 16.0f), px_from_pct(dia_, 24.5f), bh,
+                       "BACK", kSurfaceHiColor, 0x64748BU);
+        return;
+    }
+
+    if (mode_ == ScreenMode::Diagnostics) {
+        const hal::BoardDiagSnapshot d = hal_->diag_snapshot();
+        const int16_t trim_mv = engine_->owner_config().hw.adc_trim_mv;
+        const unsigned bl_pct = (diag_bl_idx_ == 0U) ? 15U : ((diag_bl_idx_ == 1U) ? 50U : 100U);
+        char dbuf[160]{};
+        std::snprintf(dbuf, sizeof(dbuf),
+                      "BAT:%u/%umV %u%% %+dmV\n"
+                      "ROT:+%lu/-%lu GL:%lu\n"
+                      "TCH:(%ld,%ld)->(%ld,%ld)\n"
+                      "CH:%u RAM:%luK",
+                      d.raw_vbat_mv, d.filtered_vbat_mv, static_cast<unsigned>(d.soc_pct), trim_mv,
+                      static_cast<unsigned long>(d.cw_steps), static_cast<unsigned long>(d.ccw_steps),
+                      static_cast<unsigned long>(d.rejected_glitches),
+                      static_cast<long>(last_raw_tx_), static_cast<long>(last_raw_ty_),
+                      static_cast<long>(last_rot_tx_), static_cast<long>(last_rot_ty_),
+                      static_cast<unsigned>(d.wifi_channel),
+                      static_cast<unsigned long>(d.min_free_internal_ram / 1024U));
+        set_label_if_changed(sub_title_, "HW DIAGNOSTICS");
+        set_hidden(sub_value_, true);
+        if (diag_lbl_ != nullptr) {
+            set_label_if_changed(diag_lbl_, dbuf);
+            set_hidden(diag_lbl_, false);
+        }
+
+        set_sub_button(0, -px_from_pct(dia_, 14.0f), px_from_pct(dia_, 11.5f), bw, bh, "TRM-10", kSurfaceHiColor, 0x475569U);
+        set_sub_button(1, px_from_pct(dia_, 14.0f), px_from_pct(dia_, 11.5f), bw, bh, "TRM+10", kSurfaceHiColor, 0x475569U);
+        set_sub_button(2, -px_from_pct(dia_, 20.5f), px_from_pct(dia_, 23.0f), sm_bw, bh, "HAP", kSurfaceHiColor, 0xA855F7U);
+        char bl_txt[10]{};
+        std::snprintf(bl_txt, sizeof(bl_txt), "BL:%u", bl_pct);
+        set_sub_button(3, 0, px_from_pct(dia_, 23.0f), sm_bw, bh, bl_txt, kSurfaceHiColor, 0x38BDF8U);
+        set_sub_button(4, px_from_pct(dia_, 20.5f), px_from_pct(dia_, 23.0f), sm_bw, bh, "DONE", 0x1D4ED8U, 0x60A5FAU);
+        return;
+    }
+
+    char sname[16]{};
+    format_seat_short(engine_->turn().active_seat, sname, sizeof(sname));
+    std::snprintf(tbuf, sizeof(tbuf), "RESUME MATCH?");
+    std::snprintf(vbuf, sizeof(vbuf), "%s", "SAVED");
+    set_label_if_changed(sub_title_, tbuf);
+    set_label_if_changed(sub_value_, vbuf);
+    set_hidden(sub_value_, false);
+
+    set_sub_button(0, -px_from_pct(dia_, 14.0f), px_from_pct(dia_, 13.0f), px_from_pct(dia_, 25.0f), bh,
+                   LV_SYMBOL_OK " RESUME", 0x15803DU, 0x4ADE80U);
+    set_sub_button(1, px_from_pct(dia_, 14.0f), px_from_pct(dia_, 13.0f), px_from_pct(dia_, 25.0f), bh,
+                   "NEW GAME", 0x7F1D1DU, kDangerColor);
+}
 } // namespace ui
