@@ -328,4 +328,122 @@ void CommanderEngine::log_field_coalesced(FieldKind kind, uint8_t seat, uint8_t 
             break;
     }
 }
+
+GestureSlot* CommanderEngine::find_or_alloc_gesture(FieldKind kind, uint8_t seat, uint8_t sub, uint64_t now_ms) {
+    GestureSlot* free_slot = nullptr;
+    GestureSlot* oldest_slot = &gestures_[0];
+
+    for (uint8_t i = 0; i < kMaxGestures; ++i) {
+        GestureSlot& g = gestures_[i];
+        if (g.active && (now_ms - g.last_input_ms) > kGestureLockMs) {
+            g.active = false;
+        }
+        if (g.active && g.kind == kind && g.seat == seat && g.sub == sub) {
+            return &g;
+        }
+        if (!g.active && free_slot == nullptr) {
+            free_slot = &g;
+        }
+        if (g.last_input_ms < oldest_slot->last_input_ms) {
+            oldest_slot = &g;
+        }
+    }
+    return (free_slot != nullptr) ? free_slot : oldest_slot;
+}
+
+void CommanderEngine::clear_all_gestures() {
+    for (uint8_t i = 0; i < kMaxGestures; ++i) {
+        gestures_[i] = GestureSlot{};
+    }
+}
+
+void CommanderEngine::record_life_preview(uint8_t seat, int16_t applied_delta, uint64_t now_ms) {
+    if (seat >= kMaxSeats || applied_delta == 0) {
+        return;
+    }
+    DeltaPreview& p = life_previews_[seat];
+    if (p.delta != 0 && (now_ms - p.last_edit_ms) > kDeltaPreviewMs) {
+        p.delta = 0;
+    }
+    p.delta = static_cast<int16_t>(std::clamp<int32_t>(p.delta + applied_delta, -999, 999));
+    p.last_edit_ms = now_ms;
+}
+
+int32_t CommanderEngine::apply_anchored_delta(FieldKind kind, uint8_t seat, uint8_t sub, int16_t delta, uint64_t now_ms) {
+    const uint8_t eff_seat = (kind == FieldKind::Storm) ? 0U : seat;
+    if (eff_seat >= kMaxSeats || sub >= kMaxSeats || delta == 0) {
+        return 0;
+    }
+    ensure_active_epoch();
+    const int32_t prev_val = read_field_value(kind, eff_seat, sub);
+    GestureSlot* slot = find_or_alloc_gesture(kind, eff_seat, sub, now_ms);
+    const bool reusing = (slot->active && slot->kind == kind && slot->seat == eff_seat && slot->sub == sub);
+    int32_t prev_local_target = prev_val;
+    if (!reusing) {
+        slot->active = true;
+        slot->kind = kind;
+        slot->seat = eff_seat;
+        slot->sub = sub;
+        slot->anchor_value = prev_val;
+        slot->pending_delta = 0;
+    } else {
+        prev_local_target = clamp_field_value(kind, slot->anchor_value + slot->pending_delta);
+    }
+    slot->pending_delta += delta;
+    const int32_t raw_target = slot->anchor_value + slot->pending_delta;
+    const int32_t clamped_target = clamp_field_value(kind, raw_target);
+    // Keep pending_delta aligned with clamped bounds so overshooting past bounds reverses immediately
+    slot->pending_delta = clamped_target - slot->anchor_value;
+    slot->last_input_ms = now_ms;
+    const int32_t local_step = clamped_target - prev_local_target;
+
+    if (clamped_target != prev_val) {
+        write_field_value(kind, eff_seat, sub, clamped_target);
+        log_field_coalesced(kind, eff_seat, sub, prev_val, clamped_target, now_ms);
+        dirty_sync_ = true;
+    }
+    return local_step;
+}
+
+void CommanderEngine::adjust_life(uint8_t seat, int16_t delta, uint64_t now_ms) {
+    const int32_t applied = apply_anchored_delta(FieldKind::Life, seat, 0, delta, now_ms);
+    record_life_preview(seat, static_cast<int16_t>(applied), now_ms);
+    clear_lethal_suppression_if_recovered(seat);
+}
+
+void CommanderEngine::adjust_cmdr_damage(uint8_t target_seat, uint8_t source_seat, bool is_partner,
+                                          int16_t delta, uint64_t now_ms) {
+    if (target_seat >= kMaxSeats || source_seat >= kMaxSeats || delta == 0) {
+        return;
+    }
+    const FieldKind k = is_partner ? FieldKind::CmdPartner : FieldKind::CmdPrimary;
+    const int32_t applied_dmg = apply_anchored_delta(k, target_seat, source_seat, delta, now_ms);
+    if (counters_[target_seat].auto_cmdr_life_sub && applied_dmg != 0) {
+        const int32_t applied_life = apply_anchored_delta(
+            FieldKind::Life, target_seat, 0, static_cast<int16_t>(-applied_dmg), now_ms);
+        record_life_preview(target_seat, static_cast<int16_t>(applied_life), now_ms);
+    }
+    clear_lethal_suppression_if_recovered(target_seat);
+}
+
+void CommanderEngine::adjust_counter(uint8_t seat, FieldKind counter_kind, int16_t delta, uint64_t now_ms) {
+    switch (counter_kind) {
+        case FieldKind::TaxPrimary:
+        case FieldKind::TaxPartner:
+        case FieldKind::Poison:
+        case FieldKind::Energy:
+        case FieldKind::Rad:
+        case FieldKind::Experience:
+        case FieldKind::RingTier:
+        case FieldKind::Speed:
+        case FieldKind::Storm:
+            apply_anchored_delta(counter_kind, seat, 0, delta, now_ms);
+            if (counter_kind == FieldKind::Poison) {
+                clear_lethal_suppression_if_recovered(seat);
+            }
+            break;
+        default:
+            break;
+    }
+}
 } // namespace core
