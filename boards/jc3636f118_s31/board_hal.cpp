@@ -290,5 +290,103 @@ public:
         out_pin = val;
         return true;
     }
+
+    bool save_pod_pin(uint16_t pin) override {
+        nvs_handle_t h = 0;
+        if (nvs_open("cmd_pod", NVS_READWRITE, &h) != ESP_OK) return false;
+        const esp_err_t err = nvs_set_u16(h, "pod_pin", static_cast<uint16_t>(pin % 10000U));
+        if (err == ESP_OK) (void)nvs_commit(h);
+        nvs_close(h);
+        return err == ESP_OK;
+    }
+
+    bool load_owner_blob(std::span<uint8_t> out_buf, size_t& out_len) override {
+        out_len = 0;
+        if (out_buf.empty()) return false;
+        nvs_handle_t h = 0;
+        if (nvs_open("cmd_pod", NVS_READONLY, &h) != ESP_OK) return false;
+        size_t sz = out_buf.size();
+        const esp_err_t err = nvs_get_blob(h, "owner_cfg", out_buf.data(), &sz);
+        nvs_close(h);
+        if (err != ESP_OK) return false;
+        out_len = sz;
+        return true;
+    }
+
+    bool save_owner_blob(std::span<const uint8_t> blob) override {
+        nvs_handle_t h = 0;
+        if (nvs_open("cmd_pod", NVS_READWRITE, &h) != ESP_OK) return false;
+        const esp_err_t err = nvs_set_blob(h, "owner_cfg", blob.data(), blob.size());
+        if (err == ESP_OK) (void)nvs_commit(h);
+        nvs_close(h);
+        return err == ESP_OK;
+    }
+
+    bool load_wifi_blob(std::span<uint8_t> out_buf, size_t& out_len) override {
+        out_len = 0;
+        if (out_buf.empty()) return false;
+        nvs_handle_t h = 0;
+        if (nvs_open("wifi_cfg", NVS_READONLY, &h) != ESP_OK) return false;
+        size_t sz = out_buf.size();
+        const esp_err_t err = nvs_get_blob(h, "sta_ota", out_buf.data(), &sz);
+        nvs_close(h);
+        if (err != ESP_OK) return false;
+        out_len = sz;
+        return true;
+    }
+
+    bool save_wifi_blob(std::span<const uint8_t> blob) override {
+        nvs_handle_t h = 0;
+        if (nvs_open("wifi_cfg", NVS_READWRITE, &h) != ESP_OK) return false;
+        const esp_err_t err = nvs_set_blob(h, "sta_ota", blob.data(), blob.size());
+        if (err == ESP_OK) (void)nvs_commit(h);
+        nvs_close(h);
+        return err == ESP_OK;
+    }
+
+    bool load_match_checkpoint(std::span<uint8_t> out_buf, size_t& out_len) override {
+        out_len = 0;
+        if (out_buf.empty()) return false;
+        nvs_handle_t h = 0;
+        if (nvs_open("match_ckpt", NVS_READONLY, &h) != ESP_OK) return false;
+        size_t sz = out_buf.size();
+        const esp_err_t err = nvs_get_blob(h, "state", out_buf.data(), &sz);
+        nvs_close(h);
+        if (err != ESP_OK) return false;
+        out_len = sz;
+        return true;
+    }
+
+    bool save_match_checkpoint(std::span<const uint8_t> blob) override {
+        nvs_handle_t h = 0;
+        if (nvs_open("match_ckpt", NVS_READWRITE, &h) != ESP_OK) return false;
+        const esp_err_t err = nvs_set_blob(h, "state", blob.data(), blob.size());
+        if (err == ESP_OK) (void)nvs_commit(h);
+        nvs_close(h);
+        return err == ESP_OK;
+    }
+
+    bool clear_match_checkpoint() override {
+        nvs_handle_t h = 0;
+        if (nvs_open("match_ckpt", NVS_READWRITE, &h) != ESP_OK) return false;
+        const esp_err_t err = nvs_erase_key(h, "state");
+        if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) (void)nvs_commit(h);
+        nvs_close(h);
+        return err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND;
+    }
+};
+
 } // namespace
+
+namespace hal {
+
+IBoardHal& board_hal() {
+    static Jc3636F118Hal hal;
+    return hal;
+}
+
+INvsStore& board_nvs() {
+    static EspNvsStore nvs;
+    return nvs;
+}
 } // namespace hal
