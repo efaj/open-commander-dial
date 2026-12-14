@@ -210,5 +210,125 @@ public:
         }
         return snap;
     }
+
+    void play_haptic(hal::HapticEffect effect) override {
+        if (g_haptic_dev == nullptr) return;
+        const uint8_t wf = (effect == hal::HapticEffect::AlertDouble) ? 14U : 1U;
+        const uint8_t seq[2] = {0x04, wf};
+        const uint8_t go[2] = {0x0C, 0x01};
+        (void)i2c_master_transmit(g_haptic_dev, seq, 2, 10);
+        (void)i2c_master_transmit(g_haptic_dev, go, 2, 10);
+    }
+
+    uint8_t battery_percent() const override { return bat_mon_.soc_percent(); }
+    bool is_charging() const override { return false; }
+    void set_backlight(uint8_t pct) override { gpio_set_level(kLcdBl, pct > 0 ? 1 : 0); }
+
+    void set_battery_trim_mv(int16_t trim_mv) override {
+        bat_mon_.set_trim_mv(trim_mv);
+    }
+
+    bool consume_low_battery_checkpoint() override {
+        return bat_mon_.consume_low_battery_checkpoint_trigger();
+    }
+
+    hal::BoardDiagSnapshot diag_snapshot() const override {
+        hal::BoardDiagSnapshot d{};
+        d.raw_vbat_mv = bat_mon_.raw_mv();
+        d.filtered_vbat_mv = bat_mon_.filtered_mv();
+        d.soc_pct = bat_mon_.soc_percent();
+        d.adc_trim_mv = bat_mon_.trim_mv();
+        portENTER_CRITICAL(&g_rot_mux);
+        d.cw_steps = g_rot_decoder.cw_steps();
+        d.ccw_steps = g_rot_decoder.ccw_steps();
+        d.rejected_glitches = g_rot_decoder.rejected_glitches();
+        portEXIT_CRITICAL(&g_rot_mux);
+        d.raw_touch_x = last_touch_x_;
+        d.raw_touch_y = last_touch_y_;
+        d.touch_pressed = last_touch_pressed_;
+        d.min_free_internal_ram = static_cast<uint32_t>(esp_get_minimum_free_heap_size());
+        return d;
+    }
+
+private:
+    hal::BoardCapabilities caps_{};
+    bool inited_{false};
+    adc_oneshot_unit_handle_t adc_handle_{nullptr};
+    adc_cali_handle_t adc_cali_handle_{nullptr};
+    adc_channel_t bat_chan_{ADC_CHANNEL_0};
+    bool bat_adc_ready_{false};
+    bool bat_sampled_{false};
+    uint64_t last_bat_ms_{0};
+    hal::BatteryMonitor bat_mon_{5, 2};
+    uint16_t last_touch_x_{0};
+    uint16_t last_touch_y_{0};
+    bool last_touch_pressed_{false};
+};
+
+class EspNvsStore final : public hal::INvsStore {
+public:
+    bool load_pod_pin(uint16_t& out_pin) override {
+        nvs_handle_t h = 0;
+        if (nvs_open("cmd_pod", NVS_READONLY, &h) != ESP_OK) return false;
+        uint16_t val = 0;
+        const esp_err_t err = nvs_get_u16(h, "pod_pin", &val);
+        nvs_close(h);
+        if (err != ESP_OK || val > 9999U) return false;
+        out_pin = val;
+        return true;
+    }
+
+    bool save_pod_pin(uint16_t pin) override {
+        nvs_handle_t h = 0;
+        if (nvs_open("cmd_pod", NVS_READWRITE, &h) != ESP_OK) return false;
+        const esp_err_t err = nvs_set_u16(h, "pod_pin", static_cast<uint16_t>(pin % 10000U));
+        if (err == ESP_OK) (void)nvs_commit(h);
+        nvs_close(h);
+        return err == ESP_OK;
+    }
+
+    bool load_owner_blob(std::span<uint8_t> out_buf, size_t& out_len) override {
+        out_len = 0;
+        if (out_buf.empty()) return false;
+        nvs_handle_t h = 0;
+        if (nvs_open("cmd_pod", NVS_READONLY, &h) != ESP_OK) return false;
+        size_t sz = out_buf.size();
+        const esp_err_t err = nvs_get_blob(h, "owner_cfg", out_buf.data(), &sz);
+        nvs_close(h);
+        if (err != ESP_OK) return false;
+        out_len = sz;
+        return true;
+    }
+
+    bool save_owner_blob(std::span<const uint8_t> blob) override {
+        nvs_handle_t h = 0;
+        if (nvs_open("cmd_pod", NVS_READWRITE, &h) != ESP_OK) return false;
+        const esp_err_t err = nvs_set_blob(h, "owner_cfg", blob.data(), blob.size());
+        if (err == ESP_OK) (void)nvs_commit(h);
+        nvs_close(h);
+        return err == ESP_OK;
+    }
+
+    bool load_wifi_blob(std::span<uint8_t> out_buf, size_t& out_len) override {
+        out_len = 0;
+        if (out_buf.empty()) return false;
+        nvs_handle_t h = 0;
+        if (nvs_open("wifi_cfg", NVS_READONLY, &h) != ESP_OK) return false;
+        size_t sz = out_buf.size();
+        const esp_err_t err = nvs_get_blob(h, "sta_ota", out_buf.data(), &sz);
+        nvs_close(h);
+        if (err != ESP_OK) return false;
+        out_len = sz;
+        return true;
+    }
+
+    bool save_wifi_blob(std::span<const uint8_t> blob) override {
+        nvs_handle_t h = 0;
+        if (nvs_open("wifi_cfg", NVS_READWRITE, &h) != ESP_OK) return false;
+        const esp_err_t err = nvs_set_blob(h, "sta_ota", blob.data(), blob.size());
+        if (err == ESP_OK) (void)nvs_commit(h);
+        nvs_close(h);
+        return err == ESP_OK;
+    }
 } // namespace
 } // namespace hal
