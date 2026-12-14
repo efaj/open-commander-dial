@@ -250,4 +250,103 @@ bool decode_state_sync(std::span<const uint8_t> pkt, core::StateSnapshot& out_sn
     (void)r.read_u16(); // CRC already verified
     return r.ok() && r.position() == kStateSyncPacketSize;
 }
+
+size_t encode_beacon(const core::BeaconInfo& beacon, std::span<uint8_t> out_buf) {
+    if (out_buf.size() < kBeaconPacketSize) {
+        return 0;
+    }
+    ByteWriter w(out_buf);
+    w.write_u16(kWireMagic);
+    w.write_u8(make_ver_type(PacketType::Beacon));
+    w.write_u8(0x01U);  // is_host = true
+    w.write_u16(beacon.pod_id);
+    w.write_u16(beacon.game_epoch);
+    w.write_u32(beacon.host_node_id);
+    w.write_u8(static_cast<uint8_t>(beacon.writer_slot & 0x07U));
+    w.write_u8(beacon.wifi_channel);
+
+    w.write_u8(beacon.seat_presence_mask);
+    w.write_u8(0);
+    w.write_u16(beacon.live_turn_elapsed_sec);
+    for (uint8_t i = 0; i < core::kMaxWriters; ++i) {
+        w.write_u32(beacon.slot_leases[i]);
+    }
+    for (uint8_t i = 0; i < core::kMaxWriters; ++i) {
+        w.write_u8(beacon.slot_home_seat[i]);
+    }
+    for (uint8_t i = 0; i < core::kMaxSeats; ++i) {
+        w.write_u8(beacon.seat_profile_rev[i]);
+    }
+
+    if (!w.ok() || w.position() != kBeaconPacketSize - 2) {
+        return 0;
+    }
+    const uint16_t crc = crc16_ccitt(out_buf.first(w.position()));
+    w.write_u16(crc);
+    return w.ok() ? w.position() : 0;
+}
+
+bool decode_beacon(std::span<const uint8_t> pkt, core::BeaconInfo& out_beacon) {
+    ByteReader r(pkt);
+    uint8_t flags = 0;
+    if (!verify_crc_and_header(pkt, kBeaconPacketSize, PacketType::Beacon, r, flags,
+                               out_beacon.pod_id, out_beacon.game_epoch, out_beacon.host_node_id,
+                               out_beacon.writer_slot, out_beacon.wifi_channel)) {
+        return false;
+    }
+    out_beacon.writer_slot &= 0x07U;
+    out_beacon.seat_presence_mask = r.read_u8();
+    (void)r.read_u8();
+    out_beacon.live_turn_elapsed_sec = r.read_u16();
+    for (uint8_t i = 0; i < core::kMaxWriters; ++i) {
+        out_beacon.slot_leases[i] = r.read_u32();
+    }
+    for (uint8_t i = 0; i < core::kMaxWriters; ++i) {
+        out_beacon.slot_home_seat[i] = r.read_u8();
+    }
+    for (uint8_t i = 0; i < core::kMaxSeats; ++i) {
+        out_beacon.seat_profile_rev[i] = r.read_u8();
+    }
+    (void)r.read_u16();
+    return r.ok() && r.position() == kBeaconPacketSize;
+}
+
+size_t encode_hello(const core::HelloInfo& hello, std::span<uint8_t> out_buf) {
+    if (out_buf.size() < kHelloPacketSize) {
+        return 0;
+    }
+    ByteWriter w(out_buf);
+    w.write_u16(kWireMagic);
+    w.write_u8(make_ver_type(PacketType::Hello));
+    w.write_u8(0);
+    w.write_u16(hello.pod_id);
+    w.write_u16(hello.game_epoch);
+    w.write_u32(hello.node_id);
+    w.write_u8(0);
+    w.write_u8(hello.preferred_seat);
+    w.write_u8(hello.capabilities_flags);
+    w.write_u8(0);
+
+    if (!w.ok() || w.position() != kHelloPacketSize - 2) {
+        return 0;
+    }
+    const uint16_t crc = crc16_ccitt(out_buf.first(w.position()));
+    w.write_u16(crc);
+    return w.ok() ? w.position() : 0;
+}
+
+bool decode_hello(std::span<const uint8_t> pkt, core::HelloInfo& out_hello) {
+    ByteReader r(pkt);
+    uint8_t flags = 0;
+    uint8_t writer_slot = 0;
+    if (!verify_crc_and_header(pkt, kHelloPacketSize, PacketType::Hello, r, flags,
+                               out_hello.pod_id, out_hello.game_epoch, out_hello.node_id,
+                               writer_slot, out_hello.preferred_seat)) {
+        return false;
+    }
+    out_hello.capabilities_flags = r.read_u8();
+    (void)r.read_u8();
+    (void)r.read_u16();
+    return r.ok() && r.position() == kHelloPacketSize;
+}
 } // namespace wire
