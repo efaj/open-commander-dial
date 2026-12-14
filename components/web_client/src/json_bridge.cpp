@@ -855,5 +855,135 @@ bool apply_phone_flag_intent(core::CommanderEngine& engine, std::string_view jso
     return false;
 }
 
+bool apply_phone_rng_or_turn_intent(core::CommanderEngine& engine, std::string_view op,
+                                    std::string_view json, uint64_t now_ms) {
+    if (op == "rng") {
+        int32_t seat = 0;
+        char kind[16]{};
+        (void)extract_json_int(json, "seat", seat);
+        if (!extract_json_str(json, "kind", kind, sizeof(kind))) {
+            return false;
+        }
+        if (seat < 0 || seat >= static_cast<int32_t>(core::kMaxSeats)) {
+            seat = 0;
+        }
+        const uint8_t u_seat = static_cast<uint8_t>(seat);
+        const uint32_t ent = static_cast<uint32_t>(now_ms ^ (now_ms >> 7));
+        if (std::strcmp(kind, "coin") == 0) {
+            engine.trigger_rng(u_seat, core::RngKind::Coin, ent, now_ms);
+            return true;
+        }
+        if (std::strcmp(kind, "d6") == 0) {
+            engine.trigger_rng(u_seat, core::RngKind::D6, ent, now_ms);
+            return true;
+        }
+        if (std::strcmp(kind, "d20") == 0) {
+            engine.trigger_rng(u_seat, core::RngKind::D20, ent, now_ms);
+            return true;
+        }
+        if (std::strcmp(kind, "first") == 0) {
+            engine.pick_random_first_player(ent, now_ms, u_seat);
+            return true;
+        }
+        return false;
+    }
+
+    char act[16]{};
+    if (!extract_json_str(json, "act", act, sizeof(act))) {
+        return false;
+    }
+    if (std::strcmp(act, "pass") == 0) {
+        engine.pass_turn(now_ms);
+        return true;
+    }
+    if (std::strcmp(act, "pause") == 0) {
+        engine.toggle_pause_clock(now_ms);
+        return true;
+    }
+    if (std::strcmp(act, "pick1st") == 0) {
+        engine.pick_random_first_player(static_cast<uint32_t>(now_ms), now_ms);
+        return true;
+    }
+    return false;
+}
+
+bool apply_phone_table_or_ko_intent(core::CommanderEngine& engine, std::string_view op,
+                                    std::string_view json, uint64_t now_ms) {
+    if (op == "reset") {
+        int32_t seats = 4;
+        int32_t life = 40;
+        (void)extract_json_int(json, "seats", seats);
+        (void)extract_json_int(json, "life", life);
+        engine.reset_new_game(static_cast<uint8_t>(std::clamp<int32_t>(seats, 2, 6)),
+                              static_cast<int16_t>(std::clamp<int32_t>(life, 20, 40)), now_ms);
+        return true;
+    }
+    if (op == "guest_profile") {
+        int32_t seat = -1;
+        int32_t color = core::kAutoColorId;
+        int32_t mana = 0;
+        char name[20]{};
+        char tag[12]{};
+        char deck[24]{};
+        if (!extract_json_int(json, "seat", seat) || seat < 0 || seat >= static_cast<int32_t>(core::kMaxSeats)) {
+            return false;
+        }
+        (void)extract_json_str(json, "name", name, sizeof(name));
+        (void)extract_json_str(json, "tag", tag, sizeof(tag));
+        (void)extract_json_int(json, "color", color);
+        (void)extract_json_str(json, "deck", deck, sizeof(deck));
+        (void)extract_json_int(json, "mana", mana);
+        const uint8_t u_col = (color >= 0 && color < core::kMaxPaletteColors)
+                                  ? static_cast<uint8_t>(color)
+                                  : core::kAutoColorId;
+        return engine.set_guest_seat_profile(static_cast<uint8_t>(seat), name, tag, u_col,
+                                             deck, static_cast<uint8_t>(std::clamp<int32_t>(mana, 0, 63)), now_ms);
+    }
+    if (op == "reset_guests") {
+        engine.reset_guest_profiles(now_ms);
+        return true;
+    }
+    if (op == "load_deck") {
+        int32_t slot = -1;
+        if (!extract_json_int(json, "slot", slot)) return false;
+        return engine.select_active_deck(static_cast<int8_t>(std::clamp<int32_t>(slot, -1, 5)), now_ms, true);
+    }
+    if (op == "ko") {
+        int32_t seat = -1;
+        bool ko_val = true;
+        bool scoop_val = false;
+        if (!extract_json_int(json, "seat", seat) || seat < 0 || seat >= static_cast<int32_t>(core::kMaxSeats)) {
+            return false;
+        }
+        (void)extract_json_bool(json, "ko", ko_val);
+        (void)extract_json_bool(json, "scoop", scoop_val);
+        engine.set_seat_ko(static_cast<uint8_t>(seat), ko_val, ko_val ? scoop_val : false, now_ms);
+        return true;
+    }
+    if (op == "dismiss_lethal") {
+        int32_t seat = -1;
+        if (!extract_json_int(json, "seat", seat) || seat < 0 || seat >= static_cast<int32_t>(core::kMaxSeats)) {
+            return false;
+        }
+        engine.dismiss_lethal_prompt(static_cast<uint8_t>(seat));
+        return true;
+    }
+    if (op == "dismiss_victory") {
+        engine.dismiss_victory();
+        return true;
+    }
+    if (op == "dismiss_mismatch") {
+        engine.dismiss_protocol_mismatch();
+        return true;
+    }
+    if (op == "resume") {
+        bool accept = false;
+        if (!extract_json_bool(json, "accept", accept)) return false;
+        engine.submit_resume_decision(accept);
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 } // namespace web
