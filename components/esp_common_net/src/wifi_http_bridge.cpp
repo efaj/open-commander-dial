@@ -474,4 +474,99 @@ bool WifiHttpBridge::start(core::CommanderEngine& engine, const hal::BoardCapabi
 #endif
     return true;
 }
+
+void WifiHttpBridge::stop() {
+    if (server_ != nullptr) {
+        httpd_stop(static_cast<httpd_handle_t>(server_));
+        server_ = nullptr;
+        g_ctx.server = nullptr;
+    }
+}
+
+void WifiHttpBridge::set_wifi_diag(uint8_t wifi_channel, uint8_t wifi_mode) {
+    g_ctx.wifi_channel = wifi_channel;
+    g_ctx.wifi_mode = wifi_mode;
+}
+
+void WifiHttpBridge::broadcast_state(uint64_t now_ms) {
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+    if (server_ == nullptr || engine_ == nullptr) return;
+    char json_buf[3072];
+    const size_t n = web::format_state_json(*engine_, now_ms, json_buf);
+    if (n == 0) return;
+
+    int fds[8]{};
+    size_t nfds = 8;
+    if (httpd_get_client_list(static_cast<httpd_handle_t>(server_), &nfds, fds) != ESP_OK) return;
+
+    httpd_ws_frame_t pkt{};
+    pkt.type = HTTPD_WS_TYPE_TEXT;
+    pkt.payload = reinterpret_cast<uint8_t*>(json_buf);
+    pkt.len = n;
+    for (size_t i = 0; i < nfds; ++i) {
+        if (httpd_ws_get_fd_info(static_cast<httpd_handle_t>(server_), fds[i]) == HTTPD_WS_CLIENT_WEBSOCKET) {
+            (void)httpd_ws_send_frame_async(static_cast<httpd_handle_t>(server_), fds[i], &pkt);
+        }
+    }
+#else
+    (void)now_ms;
+#endif
+}
+
+void WifiHttpBridge::broadcast_logs() {
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+    if (server_ == nullptr || engine_ == nullptr || engine_->event_log() == nullptr) {
+        return;
+    }
+    const core::GameEventLog* log = engine_->event_log();
+    if (engine_->game_epoch() != last_log_epoch_) {
+        last_log_epoch_ = engine_->game_epoch();
+        last_log_id_ = 0;
+    }
+    const uint32_t head = log->head_id();
+    if (head == 0 || head <= last_log_id_) {
+        return;
+    }
+
+    int fds[8]{};
+    size_t nfds = 8;
+    const bool have_clients =
+        (httpd_get_client_list(static_cast<httpd_handle_t>(server_), &nfds, fds) == ESP_OK);
+
+    uint32_t cur = std::max<uint32_t>(log->tail_id(), last_log_id_ + 1U);
+    char log_buf[web::kMaxWsLogJsonSize];
+    while (cur <= head) {
+        core::GameLogEntry entry{};
+        if (log->get_entry(cur, entry)) {
+            const size_t n = web::format_log_entry_ws_json(engine_->game_epoch(), entry, log_buf);
+            if (n > 0 && have_clients) {
+                httpd_ws_frame_t pkt{};
+                pkt.type = HTTPD_WS_TYPE_TEXT;
+                pkt.payload = reinterpret_cast<uint8_t*>(log_buf);
+                pkt.len = n;
+                for (size_t i = 0; i < nfds; ++i) {
+                    if (httpd_ws_get_fd_info(static_cast<httpd_handle_t>(server_), fds[i]) == HTTPD_WS_CLIENT_WEBSOCKET) {
+                        (void)httpd_ws_send_frame_async(static_cast<httpd_handle_t>(server_), fds[i], &pkt);
+                    }
+                }
+            }
+        }
+        last_log_id_ = cur;
+        ++cur;
+    }
+#endif
+}
+
+bool WifiHttpBridge::poll_mutated() {
+    return g_ctx.mutated.exchange(false);
+}
+
+bool WifiHttpBridge::consume_ota_check_request() {
+    return g_ctx.req_ota_check.exchange(false);
+}
+
+bool WifiHttpBridge::consume_ota_install_request() {
+    return g_ctx.req_ota_install.exchange(false);
+}
+
 } // namespace esp_net
