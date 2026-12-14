@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests-and-sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host toolchain dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build libsdl2-dev libpng-dev zlib1g-dev nodejs python3
+
+      - name: Build and run host CTest suite (RelWithDebInfo)
+        run: |
+          cmake -B build_host -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=ON -DBUILD_HOST_SIM=ON -DOPEN_DIAL_GITHUB_REPO="${GITHUB_REPOSITORY}"
+          cmake --build build_host
+          ctest --test-dir build_host --output-on-failure
+
+      - name: Render headless UI PNG QA dumps
+        run: |
+          mkdir -p qa_pngs
+          ./build_host/host/sim_sdl2/open_commander_sim --seat 0 --res 360 --udp-port 45991 --demo-owner --theme mana --headless-dump qa_pngs/qa_360.png
+          ./build_host/host/sim_sdl2/open_commander_sim --seat 0 --res 240 --udp-port 45992 --demo-owner --theme chrono --headless-dump qa_pngs/qa_240.png
+
+      - name: Upload headless PNG QA artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: headless-ui-pngs
+          path: qa_pngs/
+
+      - name: Build and run host CTest suite with ASan + UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          cmake -B build_host_asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DBUILD_TESTING=ON -DBUILD_HOST_SIM=ON
+          cmake --build build_host_asan
+          ctest --test-dir build_host_asan --output-on-failure
+
+  esp-idf-compile-gate:
+    runs-on: ubuntu-24.04
+    container:
+      image: espressif/idf:v6.1.1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: jc3636f118_s31
+            chip: esp32s31
+            preview: "true"
+          - board: waveshare_18_s3
+            chip: esp32s3
+            preview: "false"
+          - board: m5dial_s3
+            chip: esp32s3
+            preview: "false"
+          - board: touch_puck_c3
+            chip: esp32c3
+            preview: "false"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache IDF managed components and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ccache
+            managed_components
+          key: ci-idf611-${{ matrix.board }}-${{ hashFiles('idf_component.yml', 'boards/**/sdkconfig.defaults') }}
+          restore-keys: |
+            ci-idf611-${{ matrix.board }}-
+
+      - name: Cross-compile ESP-IDF target
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${IDF_PATH:-/opt/esp/idf}/export.sh"
+          export IDF_CCACHE_ENABLE=1
+          rm -f sdkconfig
+          if [ "${{ matrix.preview }}" = "true" ]; then
+            idf.py -B "build_${{ matrix.board }}" -DBOARD_PROFILE="${{ matrix.board }}" -DOPEN_DIAL_GITHUB_REPO="${GITHUB_REPOSITORY}" --preview set-target "${{ matrix.chip }}"
+          else
+            idf.py -B "build_${{ matrix.board }}" -DBOARD_PROFILE="${{ matrix.board }}" -DOPEN_DIAL_GITHUB_REPO="${GITHUB_REPOSITORY}" set-target "${{ matrix.chip }}"
+          fi
+          idf.py -B "build_${{ matrix.board }}" -DBOARD_PROFILE="${{ matrix.board }}" -DOPEN_DIAL_GITHUB_REPO="${GITHUB_REPOSITORY}" build
