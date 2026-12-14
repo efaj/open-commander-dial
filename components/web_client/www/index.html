@@ -887,7 +887,115 @@ function render(){
   pbar.append(mb('pill sm','Reset Guests',()=>send({op:'reset_guests'})),ds);
   renderGuestBox();
 
+  if(tab==='cmd'){
+    const cmd=$('paneCmd');cmd.replaceChildren();
+    const hdr=ce('div','row wrap jb'),ctrls=ce('div','row');
+    ctrls.append(
+      mb('pill sm'+(cmdPrt?' on':''),cmdPrt?'Partner Commander':'Primary Commander',()=>{cmdPrt=1-cmdPrt;render();}),
+      mb('pill sm'+(s.auto?' on':''),`Auto-Subtract Life: ${s.auto?'On':'Off'}`,()=>send({op:'flag',seat:mySeat,field:'auto',val:s.auto?0:1}))
+    );
+    hdr.append(ce('b','',`Commander Damage to ${pName(mySeat)}`),ctrls);cmd.appendChild(hdr);
+
+    const cTpl=$('tplCmdRow').content;
+    st.seats.forEach((_,i)=>{
+      if(i===mySeat)return;
+      const row=cTpl.cloneNode(true),dmg=cmdPrt?s.cmd_p[i]:s.cmd[i],mr=row.querySelector('.mrow');
+      if(dmg>0)mr.classList.add('active');
+      const sn=row.querySelector('.sname');sn.textContent=`From ${pName(i)}:`;sn.style.color=sCol(i);
+      row.querySelector('.sval').textContent=dmg;
+      if(dmg>=21)row.querySelector('.lbadge').classList.remove('hide');
+      row.querySelector('.bm1').onclick=()=>bumpCmd(i,-1);
+      row.querySelector('.bp1').onclick=()=>bumpCmd(i,1);
+      row.querySelector('.bp5').onclick=()=>bumpCmd(i,5);
+      cmd.appendChild(row);
+    });
+  }
+
+  if(tab==='ctr'){
+    const ctr=$('paneCtr');ctr.replaceChildren();
+    const dRow=ce('div','row wrap jb');
+    [['monarch','Monarch','i-monarch',st.monarch===mySeat],['init','Initiative','i-init',st.init===mySeat],['bles',"City's Blessing",'i-bles',!!s.bles]].forEach(([f,lbl,ic,on])=>{
+      const btn=mb('pill'+(on?' gold':''),'',()=>send({op:'flag',seat:mySeat,field:f,val:on?0:1}));
+      btn.append(mkSvg(ic),ce('span','',lbl));dRow.appendChild(btn);
+    });
+    ctr.appendChild(dRow);
+
+    const kTpl=$('tplCtrRow').content;
+    CTRS.forEach(([lbl,f,mx,ic,mode])=>{
+      const v=s[f]||0,row=kTpl.cloneNode(true),mr=row.querySelector('.mrow');
+      if(v>0)mr.classList.add('active');
+      row.querySelector('.cic').appendChild(mkUse(ic));
+      row.querySelector('.clbl').textContent=lbl;
+      if(f==='poison'&&v>=10)row.querySelector('.lbadge').classList.remove('hide');
+      let sub='';
+      if(mode==='t')sub=`${v} ${v===1?'cast':'casts'} (+${v*2} mana)`;
+      else if(mode==='p')sub=`${v}/4`;
+      else if(mode==='s')sub=v===4?'4/4 \u00b7 Max Speed':`${v}/4`;
+      else sub=String(v);
+      row.querySelector('.msub').textContent=sub;
+      if(mode==='p'||mode==='s'){
+        const pips=row.querySelector('.pips');pips.classList.remove('hide');
+        pips.querySelectorAll('.pip').forEach((p,idx)=>p.classList.toggle('on',idx<v));
+      }
+      row.querySelector('.cm1').onclick=()=>bumpCtr(f,-1,mx);
+      row.querySelector('.cp1').onclick=()=>bumpCtr(f,1,mx);
+      ctr.appendChild(row);
+    });
+  }
+
+  if(tab==='tbl'){
+    const rk=['','Coin Flip','D6','D20','First Player'][st.rng.kind]||'';
+    const rv=st.rng.kind===1?(st.rng.val?'Heads':'Tails'):(st.rng.kind===4?pName(st.rng.val):st.rng.val);
+    const dn=st.day_night||0;
+    const tbl=$('paneTbl');tbl.replaceChildren();
+    const mkTblRow=(ic,lbl,valTxt,act,isActive)=>{
+      const mr=ce('div','mrow'+(isActive?' active':'')),lt=ce('div','mtitle');
+      lt.append(mkSvg(ic),ce('span','',`${lbl}: `),ce('b','',valTxt));mr.append(lt,act);return mr;
+    };
+    const stmBtns=ce('div','row');
+    stmBtns.append(mb('pill sm','-1',()=>bumpCtr('storm',-1,63)),mb('pill sm','+1',()=>bumpCtr('storm',1,63)));
+    tbl.appendChild(mkTblRow('i-storm','Storm Count',String(st.storm||0),stmBtns,(st.storm||0)>0));
+    tbl.appendChild(mkTblRow(dn===2?'i-night':'i-day','Day / Night',DN[dn],mb('pill sm','Cycle Day / Night',()=>send({op:'flag',seat:mySeat,field:'day_night'})),dn>0));
+
+    const rngBox=ce('div','own-sec'),rBtns=ce('div','row wrap jb');
+    [['first','First Player','i-pod'],['d20','Roll D20','i-d20'],['d6','Roll D6','i-d6'],['coin','Flip Coin','i-coin']].forEach(([k,l,ic])=>{
+      const btn=mb('pill sm','',()=>sendRng(k));btn.append(mkSvg(ic),ce('span','',l));rBtns.appendChild(btn);
+    });
+    rngBox.appendChild(rBtns);
+    if(rk)rngBox.appendChild(ce('div','msub',`Last Roll: ${pName(st.rng.seat)} \u00b7 ${rk} \u2192 ${rv}`));
+    tbl.appendChild(rngBox);
+
+    const cfg=ce('div','mrow'),pinLbl=ce('span'),cfgBtns=ce('div','row wrap');
+    pinLbl.innerHTML=`Table PIN: <b>${String(st.pod_id).padStart(4,'0')}</b>`;
+    const ob=mb('pill sm','',openOwnerSetup);ob.append(mkSvg('i-gear'),ce('span','','Owner Setup'));
+    cfgBtns.append(ob,mb('pill sm','Set Table PIN',changePin));cfg.append(pinLbl,cfgBtns);tbl.appendChild(cfg);
+
+    const curNgSeats=ngSeats!==null?ngSeats:(st.seats.length||4);
+    const ngBox=ce('div','own-sec'),ngHdr=ce('div','row jb'),sRow=ce('div','row wrap jb'),sPills=ce('div','row wrap'),lRow=ce('div','row wrap jb'),lPills=ce('div','row wrap');
+    ngHdr.append(ce('b','','New Game'),ce('span','msub',`${curNgSeats} Players \u00b7 ${ngLife} Life`));
+    [2,3,4,5,6].forEach(n=>sPills.appendChild(mb('pill sm'+(curNgSeats===n?' on':''),`${n}P`,()=>{ngSeats=n;render();})));
+    sRow.append(ce('span','msub','Players:'),sPills);
+    [20,25,30,40].forEach(l=>lPills.appendChild(mb('pill sm'+(ngLife===l?' on':''),String(l),()=>{ngLife=l;render();})));
+    lRow.append(ce('span','msub','Starting Life:'),lPills);
+    const rb=mb('pill sm red','',()=>{if(confirm(`Start ${curNgSeats}-player game at ${ngLife} life?`))sendReset(curNgSeats,ngLife);});
+    rb.id='startNewGameBtn';rb.append(mkSvg('i-reset'),ce('span','','Start New Game'));
+    ngBox.append(ngHdr,sRow,lRow,rb);tbl.appendChild(ngBox);
+  }
+  if(tab==='log'){renderLogFilters();renderLogList();}
 }
+
+$('logSearch').addEventListener('input',e=>{
+  logQuery=e.target.value||'';
+  $('logClearBtn').classList.toggle('hide',!logQuery);
+  renderLogList();
+});
+$('logClearBtn').addEventListener('click',()=>{
+  logQuery='';$('logSearch').value='';$('logClearBtn').classList.add('hide');renderLogList();
+});
+renderLogFilters();
+setInterval(()=>{if(st&&!st.turn.paused)$('clkLbl').textContent=fmtClk(liveClk());},1000);
+connect();
+if(location.hash==='#owner')openOwnerSetup();
 </script>
 </body>
 </html>
