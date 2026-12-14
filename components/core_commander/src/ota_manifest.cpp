@@ -319,4 +319,126 @@ bool evaluate_ota_manifest(const OtaManifestResult& manifest,
     return true;
 }
 
+void Sha256::reset() {
+    state_[0] = 0x6a09e667U;
+    state_[1] = 0xbb67ae85U;
+    state_[2] = 0x3c6ef372U;
+    state_[3] = 0xa54ff53aU;
+    state_[4] = 0x510e527fU;
+    state_[5] = 0x9b05688cU;
+    state_[6] = 0x1f83d9abU;
+    state_[7] = 0x5be0cd19U;
+    bit_len_ = 0;
+    buf_len_ = 0;
+}
+
+void Sha256::transform(const uint8_t block[64]) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = (static_cast<uint32_t>(block[i * 4]) << 24) |
+               (static_cast<uint32_t>(block[i * 4 + 1]) << 16) |
+               (static_cast<uint32_t>(block[i * 4 + 2]) << 8) |
+               static_cast<uint32_t>(block[i * 4 + 3]);
+    }
+    for (int i = 16; i < 64; ++i) {
+        const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    uint32_t a = state_[0];
+    uint32_t b = state_[1];
+    uint32_t c = state_[2];
+    uint32_t d = state_[3];
+    uint32_t e = state_[4];
+    uint32_t f = state_[5];
+    uint32_t g = state_[6];
+    uint32_t h = state_[7];
+
+    for (int i = 0; i < 64; ++i) {
+        const uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const uint32_t ch = (e & f) ^ ((~e) & g);
+        const uint32_t temp1 = h + S1 + ch + kSha256K[i] + w[i];
+        const uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        const uint32_t temp2 = S0 + maj;
+
+        h = g;
+        g = f;
+        f = e;
+        e = d + temp1;
+        d = c;
+        c = b;
+        b = a;
+        a = temp1 + temp2;
+    }
+
+    state_[0] += a;
+    state_[1] += b;
+    state_[2] += c;
+    state_[3] += d;
+    state_[4] += e;
+    state_[5] += f;
+    state_[6] += g;
+    state_[7] += h;
+}
+
+void Sha256::update(const uint8_t* data, size_t len) {
+    if (data == nullptr || len == 0) return;
+    bit_len_ += static_cast<uint64_t>(len) * 8ULL;
+
+    size_t offset = 0;
+    if (buf_len_ > 0) {
+        const size_t fill = std::min(64U - buf_len_, len);
+        std::memcpy(buf_ + buf_len_, data, fill);
+        buf_len_ += fill;
+        offset += fill;
+        if (buf_len_ == 64U) {
+            transform(buf_);
+            buf_len_ = 0;
+        }
+    }
+    while (offset + 64U <= len) {
+        transform(data + offset);
+        offset += 64U;
+    }
+    if (offset < len) {
+        buf_len_ = len - offset;
+        std::memcpy(buf_, data + offset, buf_len_);
+    }
+}
+
+void Sha256::finalize(uint8_t out_digest[32]) {
+    buf_[buf_len_++] = 0x80U;
+    if (buf_len_ > 56U) {
+        while (buf_len_ < 64U) buf_[buf_len_++] = 0U;
+        transform(buf_);
+        buf_len_ = 0;
+    }
+    while (buf_len_ < 56U) buf_[buf_len_++] = 0U;
+
+    for (int i = 0; i < 8; ++i) {
+        buf_[56 + i] = static_cast<uint8_t>((bit_len_ >> (56 - i * 8)) & 0xFFU);
+    }
+    transform(buf_);
+
+    for (int i = 0; i < 8; ++i) {
+        out_digest[i * 4] = static_cast<uint8_t>((state_[i] >> 24) & 0xFFU);
+        out_digest[i * 4 + 1] = static_cast<uint8_t>((state_[i] >> 16) & 0xFFU);
+        out_digest[i * 4 + 2] = static_cast<uint8_t>((state_[i] >> 8) & 0xFFU);
+        out_digest[i * 4 + 3] = static_cast<uint8_t>(state_[i] & 0xFFU);
+    }
+}
+
+void Sha256::finalize_hex(char out_hex[65]) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    uint8_t digest[32]{};
+    finalize(digest);
+    for (int i = 0; i < 32; ++i) {
+        out_hex[i * 2] = kHex[(digest[i] >> 4) & 0x0FU];
+        out_hex[i * 2 + 1] = kHex[digest[i] & 0x0FU];
+    }
+    out_hex[64] = '\0';
+}
+
 } // namespace core
