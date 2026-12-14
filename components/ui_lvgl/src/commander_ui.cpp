@@ -1743,4 +1743,48 @@ void CommanderUi::refresh_opponent_arcs(uint64_t now_ms) {
         }
     }
 }
+
+void CommanderUi::refresh_main_alerts(uint64_t now_ms) {
+    const bool is_proxy = (editing_seat_ != engine_->home_seat());
+    const bool is_ko_seat = engine_->is_seat_ko(editing_seat_);
+    const bool show_ko_prompt = (mode_ == ScreenMode::MainLife) &&
+                                engine_->seat_needs_lethal_prompt(editing_seat_, now_ms);
+    const bool show_proxy_ko = (mode_ == ScreenMode::MainLife) && !show_ko_prompt && (is_proxy || is_ko_seat);
+    set_hidden(ko_banner_, !show_ko_prompt);
+    set_hidden(proxy_ko_btn_, !show_proxy_ko);
+    if (show_proxy_ko) {
+        if (is_ko_seat) {
+            set_bg_and_border(proxy_ko_btn_, 0x15803DU, 0x4ADE80U);
+            set_label_if_changed(proxy_ko_lbl_, "REVIVE");
+        } else {
+            set_bg_and_border(proxy_ko_btn_, 0x7F1D1DU, kDangerColor);
+            set_label_if_changed(proxy_ko_lbl_, "SCOOP");
+        }
+    }
+    set_hidden(chips_row_, show_ko_prompt || show_proxy_ko);
+
+    const auto& pm = engine_->protocol_mismatch();
+    const bool show_mismatch = (mode_ == ScreenMode::MainLife || mode_ == ScreenMode::PodQr) &&
+                               pm.active && !pm.dismissed;
+    const bool show_low_bat = !show_mismatch && (mode_ == ScreenMode::MainLife) &&
+                              hal_->capabilities().has_battery_monitor && (hal_->battery_percent() <= 3U);
+    if (show_mismatch) {
+        alert_is_mismatch_ = true;
+        char abuf[32];
+        std::snprintf(abuf, sizeof(abuf), "FW VER v%u/v%u", static_cast<unsigned>(pm.remote_ver), 1U);
+        set_bg_and_border(alert_pill_, 0x451A03U, 0xF59E0BU);
+        set_label_if_changed(alert_lbl_, abuf);
+        set_hidden(alert_pill_, false);
+    } else if (show_low_bat) {
+        alert_is_mismatch_ = false;
+        char abuf[16];
+        std::snprintf(abuf, sizeof(abuf), "BAT %u%%", static_cast<unsigned>(hal_->battery_percent()));
+        set_bg_and_border(alert_pill_, 0x7F1D1DU, kDangerColor);
+        set_label_if_changed(alert_lbl_, abuf);
+        set_hidden(alert_pill_, false);
+    } else {
+        alert_is_mismatch_ = false;
+        set_hidden(alert_pill_, true);
+    }
+}
 } // namespace ui
