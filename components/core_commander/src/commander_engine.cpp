@@ -2127,4 +2127,125 @@ bool CommanderEngine::consume_hello_request(uint64_t now_ms) {
     last_hello_tx_ms_ = now_ms;
     return true;
 }
+
+void CommanderEngine::observe_nearby_pod(uint16_t pod_id, uint8_t wifi_channel, uint64_t now_ms) {
+    if (pod_id == pod_id_) {
+        return;
+    }
+    const uint32_t now_sec = static_cast<uint32_t>(now_ms / 1000ULL);
+    const uint8_t eff_ch = (wifi_channel >= 1 && wifi_channel <= 13)
+                               ? wifi_channel
+                               : offline_channel_for_pod(pod_id);
+
+    size_t empty_idx = kMaxObservedPods;
+    size_t expired_idx = kMaxObservedPods;
+    size_t oldest_idx = 0;
+
+    for (size_t i = 0; i < kMaxObservedPods; ++i) {
+        ObservedPod& o = observed_pods_[i];
+        if (o.active != 0 && o.pod_id == pod_id) {
+            o.last_seen_sec = now_sec;
+            o.wifi_channel = eff_ch;
+            return;
+        }
+        if (o.active == 0) {
+            if (empty_idx == kMaxObservedPods) empty_idx = i;
+            continue;
+        }
+        if (now_sec >= o.last_seen_sec && (now_sec - o.last_seen_sec) > 30U && expired_idx == kMaxObservedPods) {
+            expired_idx = i;
+        }
+        if (o.last_seen_sec < observed_pods_[oldest_idx].last_seen_sec) {
+            oldest_idx = i;
+        }
+    }
+
+    const size_t dst = (empty_idx < kMaxObservedPods) ? empty_idx
+                       : ((expired_idx < kMaxObservedPods) ? expired_idx : oldest_idx);
+    observed_pods_[dst].last_seen_sec = now_sec;
+    observed_pods_[dst].pod_id = pod_id;
+    observed_pods_[dst].wifi_channel = eff_ch;
+    observed_pods_[dst].active = 1;
+}
+
+uint8_t CommanderEngine::nearby_pod_count(uint64_t now_ms) const {
+    const uint32_t now_sec = static_cast<uint32_t>(now_ms / 1000ULL);
+    uint8_t cnt = 0;
+    for (const auto& o : observed_pods_) {
+        if (o.active != 0 && o.pod_id != pod_id_ &&
+            now_sec >= o.last_seen_sec && (now_sec - o.last_seen_sec) <= 30U) {
+            ++cnt;
+        }
+    }
+    return cnt;
+}
+
+bool CommanderEngine::is_pod_id_observed(uint16_t candidate, uint64_t now_ms) const {
+    const uint32_t now_sec = static_cast<uint32_t>(now_ms / 1000ULL);
+    for (const auto& o : observed_pods_) {
+        if (o.active != 0 && o.pod_id == candidate &&
+            now_sec >= o.last_seen_sec && (now_sec - o.last_seen_sec) <= 30U) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint16_t CommanderEngine::find_available_pod_id(uint32_t entropy, uint64_t now_ms) const {
+    static constexpr uint8_t kChannels[3] = {6, 1, 11};
+    const uint32_t now_sec = static_cast<uint32_t>(now_ms / 1000ULL);
+    uint16_t ch_counts[3]{};
+
+    for (const auto& o : observed_pods_) {
+        if (o.active != 0 && o.pod_id != pod_id_ &&
+            now_sec >= o.last_seen_sec && (now_sec - o.last_seen_sec) <= 30U) {
+            const uint8_t ch = (o.wifi_channel == 1 || o.wifi_channel == 6 || o.wifi_channel == 11)
+                                   ? o.wifi_channel
+                                   : offline_channel_for_pod(o.pod_id);
+            for (int c = 0; c < 3; ++c) {
+                if (ch == kChannels[c]) {
+                    ++ch_counts[c];
+                    break;
+                }
+            }
+        }
+    }
+
+    int best_idx = 0;
+    for (int c = 1; c < 3; ++c) {
+        if (ch_counts[c] < ch_counts[best_idx]) {
+            best_idx = c;
+        }
+    }
+    const uint8_t target_ch = kChannels[best_idx];
+
+    uint32_t rng = entropy ^ node_id_ ^ static_cast<uint32_t>(now_ms * 2654435761UL);
+    if (rng == 0U) rng = 0x9E3779B9U;
+
+    for (uint32_t step = 0; step < 256U; ++step) {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        const uint16_t cand = static_cast<uint16_t>(1000U + (rng % 9000U));
+        if (cand != pod_id_ && !is_pod_id_observed(cand, now_ms) && offline_channel_for_pod(cand) == target_ch) {
+            return cand;
+        }
+    }
+
+    for (uint32_t off = 0; off < 9000U; ++off) {
+        const uint16_t cand = static_cast<uint16_t>(1000U + ((rng + off) % 9000U));
+        if (cand != pod_id_ && !is_pod_id_observed(cand, now_ms) && offline_channel_for_pod(cand) == target_ch) {
+            return cand;
+        }
+    }
+
+    for (uint32_t off = 0; off < 9000U; ++off) {
+        const uint16_t cand = static_cast<uint16_t>(1000U + ((rng + off) % 9000U));
+        if (cand != pod_id_ && !is_pod_id_observed(cand, now_ms)) {
+            return cand;
+        }
+    }
+    return 1001U;
+}
+
 } // namespace core
