@@ -128,5 +128,155 @@ private:
     void format_seat_short(uint8_t seat, char* out, size_t cap) const;
     void format_seat_tag(uint8_t seat, char* out, size_t cap) const;
 
+    hal::IBoardHal* hal_{nullptr};
+    core::CommanderEngine* engine_{nullptr};
+    hal::INvsStore* nvs_{nullptr};
+    lv_display_t* disp_{nullptr};
+
+    uint16_t dia_{360};
+    int32_t cx_{180};
+    int32_t cy_{180};
+    UiTypography typo_{};
+
+    ScreenMode mode_{ScreenMode::MainLife};
+    uint8_t ctr_page_{0};
+    uint8_t editing_seat_{0};
+    uint8_t cmdr_src_seat_{1};
+    bool cmdr_partner_slot_{false};
+    core::FieldKind selected_counter_{core::FieldKind::Poison};
+    uint8_t pin_digit_cursor_{0};
+    uint16_t draft_pin_{0};
+    bool editing_pin_{false};
+    uint8_t new_game_seats_{core::kDefaultSeats};
+    int16_t new_game_life_{core::kDefaultStartingLife};
+    int8_t deck_cursor_{-1};
+    uint8_t settings_page_{0};
+    bool phone_setup_mode_{false};
+    uint8_t editing_text_mode_{0}; // 0=none, 1=nickname, 2=arc_tag
+    uint8_t wheel_idx_{0};
+    char text_draft_[13]{};
+    bool is_dimmed_{false};
+    bool wake_swallow_touch_{false};
+    uint8_t current_bl_pct_{0xFF};
+    bool rotation_changed_{false};
+    core::ScreenRotation last_rot_{core::ScreenRotation::Rot0};
+    bool has_prev_detent_{false};
+    uint64_t last_detent_ms_{0};
+    uint16_t last_turn_epoch_{0};
+    uint8_t last_turn_seat_{core::kNoSeat};
+
+    uint64_t last_activity_ms_{0};
+    uint64_t reset_hint_until_ms_{0};
+    bool holding_reset_{false};
+    bool prev_button_pressed_{false};
+    bool prev_touch_pressed_{false};
+
+    // Motion-disambiguated touch state
+    TouchGestureState touch_state_{TouchGestureState::Idle};
+    int32_t press_x_{0};
+    int32_t press_y_{0};
+    uint64_t press_ms_{0};
+    bool long_press_fired_{false};
+    float scrub_last_deg_{0.0f};
+    float scrub_accum_deg_{0.0f};
+
+    // RNG full-screen takeover state
+    uint16_t last_seen_rng_epoch_{0};
+    uint16_t last_seen_rng_stamp_{0};
+    bool rng_overlay_active_{false};
+    bool rng_settled_{false};
+    bool rng_wait_release_{false};
+    bool rng_touch_down_{false};
+    int32_t rng_press_x_{0};
+    int32_t rng_press_y_{0};
+    uint64_t rng_overlay_start_ms_{0};
+    uint8_t rng_last_tumble_step_{0xFF};
+    RngArtSpec rng_art_spec_{};
+
+    char join_url_[96]{"http://192.168.4.1:8080/"};
+    char qr_rendered_url_[112]{};
+
+    // LVGL widgets
+    lv_obj_t* root_{nullptr};
+    lv_obj_t* theme_bg_obj_{nullptr};
+    ThemeBgSpec theme_bg_spec_{};
+    lv_obj_t* proxy_ring_{nullptr};
+    lv_obj_t* header_lbl_{nullptr};
+    lv_obj_t* life_lbl_{nullptr};
+    lv_obj_t* delta_lbl_{nullptr};
+    lv_obj_t* noenc_minus_lbl_{nullptr};
+    lv_obj_t* noenc_plus_lbl_{nullptr};
+
+    // Home active counter/designation chips
+    static constexpr uint8_t kMaxHomeChips = 5;
+    lv_obj_t* chips_row_{nullptr};
+    lv_obj_t* chip_objs_[kMaxHomeChips]{};
+    lv_obj_t* chip_icons_[kMaxHomeChips]{};
+    lv_obj_t* chip_lbls_[kMaxHomeChips]{};
+    VectorIconSpec chip_icon_specs_[kMaxHomeChips]{};
+
+    // Opponent arcs (up to 5 opponents)
+    static constexpr uint8_t kMaxOpponents = 5;
+    lv_obj_t* opp_arcs_[kMaxOpponents]{};
+    lv_obj_t* opp_labels_[kMaxOpponents]{};
+    lv_obj_t* opp_edit_dots_[kMaxOpponents]{};
+    uint8_t opp_seats_[kMaxOpponents]{};
+    float opp_start_deg_[kMaxOpponents]{};
+    float opp_end_deg_[kMaxOpponents]{};
+    uint8_t opp_count_{0};
+
+    // Bottom Mode Dock (3 pills)
+    lv_obj_t* dock_pills_[3]{};
+    lv_obj_t* dock_labels_[3]{};
+
+    // Sub-view overlay panel (inside center safe circle)
+    lv_obj_t* sub_panel_{nullptr};
+    lv_obj_t* sub_title_{nullptr};
+    lv_obj_t* sub_value_{nullptr};
+    static constexpr uint8_t kMaxSubBtns = 12;
+    lv_obj_t* sub_btns_[kMaxSubBtns]{};
+    lv_obj_t* sub_btn_icons_[kMaxSubBtns]{};
+    lv_obj_t* sub_btn_lbls_[kMaxSubBtns]{};
+    VectorIconSpec sub_btn_icon_specs_[kMaxSubBtns]{};
+    uint8_t active_sub_btns_{0};
+
+    // QR, Diagnostics & OTA arc widgets inside sub_panel_
+    lv_obj_t* qr_obj_{nullptr};
+    lv_obj_t* ota_arc_{nullptr};
+    lv_obj_t* diag_lbl_{nullptr};
+    core::OtaStatusSnapshot ota_status_{};
+    bool req_ota_check_{false};
+    bool req_ota_install_{false};
+    uint8_t diag_hap_idx_{0};
+    uint8_t diag_bl_idx_{2};
+    int32_t last_raw_tx_{0};
+    int32_t last_raw_ty_{0};
+    int32_t last_rot_tx_{0};
+    int32_t last_rot_ty_{0};
+
+    // KO prompt banner, Proxy Scoop/Revive pill & Alert/Low-Battery badge on root_
+    lv_obj_t* ko_banner_{nullptr};
+    lv_obj_t* ko_lbl_{nullptr};
+    lv_obj_t* ko_confirm_btn_{nullptr};
+    lv_obj_t* ko_alive_btn_{nullptr};
+    lv_obj_t* proxy_ko_btn_{nullptr};
+    lv_obj_t* proxy_ko_lbl_{nullptr};
+    lv_obj_t* alert_pill_{nullptr};
+    lv_obj_t* alert_lbl_{nullptr};
+    bool alert_is_mismatch_{false};
+
+    // Full-screen RNG & Victory overlays on display top layer
+    lv_obj_t* victory_overlay_{nullptr};
+    lv_obj_t* victory_title_lbl_{nullptr};
+    lv_obj_t* victory_winner_lbl_{nullptr};
+    lv_obj_t* victory_hint_lbl_{nullptr};
+    lv_obj_t* rng_overlay_{nullptr};
+    lv_obj_t* rng_title_lbl_{nullptr};
+    lv_obj_t* rng_art_obj_{nullptr};
+    lv_obj_t* rng_center_lbl_{nullptr};
+    lv_obj_t* rng_sub_lbl_{nullptr};
+    lv_obj_t* rng_again_btn_{nullptr};
+    lv_obj_t* rng_again_lbl_{nullptr};
 };
+
 } // namespace ui
