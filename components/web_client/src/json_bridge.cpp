@@ -567,4 +567,63 @@ size_t format_ota_status_json(const core::OtaStatusSnapshot& st, std::span<char>
     return static_cast<size_t>(n);
 }
 
+size_t format_owner_config_json(const core::DeviceOwnerConfig& cfg, std::span<char> out_buf) {
+    if (out_buf.empty()) {
+        return 0;
+    }
+    char* b = out_buf.data();
+    const size_t cap = out_buf.size();
+    size_t pos = 0;
+    auto append = [&](int n) -> bool {
+        if (n < 0 || pos + static_cast<size_t>(n) >= cap) return false;
+        pos += static_cast<size_t>(n);
+        return true;
+    };
+
+    if (!append(std::snprintf(
+            b + pos, cap - pos,
+            "{\"nickname\":\"%s\",\"arc_tag\":\"%s\",\"color\":%u,\"theme\":%u,"
+            "\"pulse\":%s,\"active_deck\":%d,"
+            "\"hw\":{\"rot\":%u,\"bright\":%u,\"dim\":%u,\"timeout\":%u,\"haptic\":%u,"
+            "\"buzz\":%s,\"invert\":%s,\"accel\":%s,\"adc_trim\":%d},\"decks\":[",
+            cfg.nickname,
+            cfg.arc_tag,
+            static_cast<unsigned>(cfg.preferred_color_id),
+            static_cast<unsigned>(cfg.theme.style),
+            cfg.theme.ambient_turn_pulse ? "true" : "false",
+            static_cast<int>(cfg.active_deck_slot),
+            static_cast<unsigned>(cfg.hw.rotation),
+            static_cast<unsigned>(cfg.hw.dim.active_brightness_pct),
+            static_cast<unsigned>(cfg.hw.dim.dim_brightness_pct),
+            static_cast<unsigned>(cfg.hw.dim.dim_timeout_sec),
+            static_cast<unsigned>(cfg.hw.haptic_level),
+            cfg.hw.turn_alert_haptic ? "true" : "false",
+            cfg.hw.rotary.invert_direction ? "true" : "false",
+            cfg.hw.rotary.fast_spin_accel ? "true" : "false",
+            static_cast<int>(cfg.hw.adc_trim_mv)))) {
+        return 0;
+    }
+
+    for (uint8_t i = 0; i < core::kMaxDeckPresets; ++i) {
+        const auto& d = cfg.decks[i];
+        if (!append(std::snprintf(
+                b + pos, cap - pos,
+                "%s{\"used\":%s,\"name\":\"%s\",\"mana\":%u,\"partner\":%s,\"auto\":%s,\"focus\":%u}",
+                i == 0 ? "" : ",",
+                d.used ? "true" : "false",
+                d.deck_name,
+                static_cast<unsigned>(d.mana_mask),
+                d.partner_enabled ? "true" : "false",
+                d.auto_cmdr_life ? "true" : "false",
+                static_cast<unsigned>(d.default_counter_focus)))) {
+            return 0;
+        }
+    }
+
+    if (!append(std::snprintf(b + pos, cap - pos, "]}"))) {
+        return 0;
+    }
+    return pos;
+}
+
 } // namespace web
