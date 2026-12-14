@@ -231,4 +231,101 @@ int32_t CommanderEngine::read_field_value(FieldKind kind, uint8_t seat, uint8_t 
             return 0;
     }
 }
+
+void CommanderEngine::write_field_value(FieldKind kind, uint8_t seat, uint8_t sub, int32_t value) {
+    const int32_t clamped = clamp_field_value(kind, value);
+    if (kind == FieldKind::Storm) {
+        storm_.count = static_cast<uint8_t>(clamped);
+        storm_.stamp = next_stamp(storm_.stamp);
+        return;
+    }
+    if (seat >= kMaxSeats || sub >= kMaxSeats) {
+        return;
+    }
+    switch (kind) {
+        case FieldKind::Life:
+            life_[seat].value = static_cast<int16_t>(clamped);
+            life_[seat].stamp = next_stamp(life_[seat].stamp);
+            break;
+        case FieldKind::CmdPrimary:
+            cmd_dmg_[seat][sub].primary = static_cast<uint8_t>(clamped);
+            cmd_dmg_[seat][sub].stamp = next_stamp(cmd_dmg_[seat][sub].stamp);
+            break;
+        case FieldKind::CmdPartner:
+            cmd_dmg_[seat][sub].partner = static_cast<uint8_t>(clamped);
+            cmd_dmg_[seat][sub].stamp = next_stamp(cmd_dmg_[seat][sub].stamp);
+            break;
+        case FieldKind::TaxPrimary:
+            counters_[seat].tax_primary_steps = static_cast<uint8_t>(clamped);
+            counters_[seat].stamp = next_stamp(counters_[seat].stamp);
+            break;
+        case FieldKind::TaxPartner:
+            counters_[seat].tax_partner_steps = static_cast<uint8_t>(clamped);
+            counters_[seat].stamp = next_stamp(counters_[seat].stamp);
+            break;
+        case FieldKind::Poison:
+            counters_[seat].poison = static_cast<uint8_t>(clamped);
+            counters_[seat].stamp = next_stamp(counters_[seat].stamp);
+            break;
+        case FieldKind::Energy:
+            counters_[seat].energy = static_cast<uint8_t>(clamped);
+            counters_[seat].stamp = next_stamp(counters_[seat].stamp);
+            break;
+        case FieldKind::Rad:
+            counters_[seat].rad = static_cast<uint8_t>(clamped);
+            counters_[seat].stamp = next_stamp(counters_[seat].stamp);
+            break;
+        case FieldKind::Experience:
+            counters_[seat].experience = static_cast<uint8_t>(clamped);
+            counters_[seat].stamp = next_stamp(counters_[seat].stamp);
+            break;
+        case FieldKind::RingTier:
+            counters_[seat].ring_tier = static_cast<uint8_t>(clamped);
+            counters_[seat].stamp = next_stamp(counters_[seat].stamp);
+            break;
+        case FieldKind::Speed:
+            counters_[seat].speed = static_cast<uint8_t>(clamped);
+            counters_[seat].stamp = next_stamp(counters_[seat].stamp);
+            break;
+        default:
+            break;
+    }
+}
+
+void CommanderEngine::log_field_coalesced(FieldKind kind, uint8_t seat, uint8_t sub,
+                                            int32_t prev_val, int32_t new_val, uint64_t now_ms) {
+    if (event_log_ == nullptr || prev_val == new_val) {
+        return;
+    }
+    switch (kind) {
+        case FieldKind::Life:
+            event_log_->record_coalesced(LogEventKind::LifeChange, seat, 0,
+                                         static_cast<int16_t>(prev_val), static_cast<int16_t>(new_val), now_ms);
+            break;
+        case FieldKind::CmdPrimary:
+        case FieldKind::CmdPartner: {
+            const uint8_t aux = static_cast<uint8_t>((sub & 0x7FU) | (kind == FieldKind::CmdPartner ? 0x80U : 0x00U));
+            event_log_->record_coalesced(LogEventKind::CmdrDamage, seat, aux,
+                                         static_cast<int16_t>(prev_val), static_cast<int16_t>(new_val), now_ms);
+            break;
+        }
+        case FieldKind::Storm:
+            event_log_->record_coalesced(LogEventKind::CounterChange, kNoSeat, static_cast<uint8_t>(FieldKind::Storm),
+                                         static_cast<int16_t>(prev_val), static_cast<int16_t>(new_val), now_ms);
+            break;
+        case FieldKind::TaxPrimary:
+        case FieldKind::TaxPartner:
+        case FieldKind::Poison:
+        case FieldKind::Energy:
+        case FieldKind::Rad:
+        case FieldKind::Experience:
+        case FieldKind::RingTier:
+        case FieldKind::Speed:
+            event_log_->record_coalesced(LogEventKind::CounterChange, seat, static_cast<uint8_t>(kind),
+                                         static_cast<int16_t>(prev_val), static_cast<int16_t>(new_val), now_ms);
+            break;
+        default:
+            break;
+    }
+}
 } // namespace core
