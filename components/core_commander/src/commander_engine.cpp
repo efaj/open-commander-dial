@@ -2026,4 +2026,105 @@ bool CommanderEngine::set_guest_seat_profile(uint8_t seat, const char* nickname,
     dirty_profile_mask_ |= static_cast<uint8_t>(1U << seat);
     return true;
 }
+
+void CommanderEngine::reset_guest_profiles(uint64_t /*now_ms*/) {
+    bool any = false;
+    for (uint8_t s = 0; s < kMaxSeats; ++s) {
+        if (seat_profiles_[s].owner_node_id == 0 &&
+            (seat_profiles_[s].is_ephemeral_guest || seat_profiles_[s].profile_rev != 0)) {
+            const uint8_t next_rev = (seat_profiles_[s].profile_rev >= 255U || seat_profiles_[s].profile_rev == 0U)
+                                         ? 1U
+                                         : static_cast<uint8_t>(seat_profiles_[s].profile_rev + 1U);
+            seat_profiles_[s] = SeatProfile{};
+            seat_profiles_[s].profile_rev = next_rev;
+            dirty_profile_mask_ |= static_cast<uint8_t>(1U << s);
+            any = true;
+        }
+    }
+    if (any) {
+        recompute_effective_colors();
+    }
+}
+
+const SeatProfile& CommanderEngine::seat_profile(uint8_t seat) const {
+    static const SeatProfile kEmpty{};
+    return (seat < kMaxSeats) ? seat_profiles_[seat] : kEmpty;
+}
+
+uint8_t CommanderEngine::effective_seat_color(uint8_t seat) const {
+    return (seat < kMaxSeats) ? effective_color_id_[seat] : 0U;
+}
+
+uint32_t CommanderEngine::effective_seat_color_hex(uint8_t seat) const {
+    return kSeatPaletteHex[effective_seat_color(seat) % kMaxPaletteColors];
+}
+
+bool CommanderEngine::apply_remote_seat_profile(uint8_t seat, const SeatProfile& remote,
+                                                bool /*sender_is_host*/, uint64_t /*now_ms*/) {
+    if (seat >= kMaxSeats) {
+        return false;
+    }
+    if (seat == home_seat_ && remote.owner_node_id != node_id_) {
+        // Re-assert our own seat profile if another peer still holds stale info
+        dirty_profile_mask_ |= static_cast<uint8_t>(1U << home_seat_);
+        return false;
+    }
+
+    const SeatProfile& local = seat_profiles_[seat];
+    if (local.owner_node_id != 0 && remote.owner_node_id == 0) {
+        return false;
+    }
+    if (local.owner_node_id == remote.owner_node_id) {
+        if (remote.profile_rev == local.profile_rev && local.profile_rev != 0) {
+            return false;
+        }
+        const uint8_t diff = static_cast<uint8_t>(remote.profile_rev - local.profile_rev);
+        if (local.profile_rev != 0 && (diff == 0 || diff >= 128U)) {
+            return false;
+        }
+    }
+
+    SeatProfile clean = remote;
+    sanitize_ascii_field(remote.nickname, clean.nickname, 12, false);
+    sanitize_ascii_field(remote.arc_tag, clean.arc_tag, 4, true);
+    if (clean.arc_tag[0] == '\0' && clean.nickname[0] != '\0') {
+        derive_arc_tag(clean.nickname, clean.arc_tag);
+    }
+    sanitize_ascii_field(remote.deck_name, clean.deck_name, 16, false);
+    clean.preferred_color_id = (remote.preferred_color_id < kMaxPaletteColors)
+                                   ? remote.preferred_color_id
+                                   : kAutoColorId;
+    clean.mana_mask &= 0x3FU;
+    if (clean.owner_node_id != 0) {
+        clean.is_ephemeral_guest = false;
+    }
+
+    seat_profiles_[seat] = clean;
+    recompute_effective_colors();
+    return true;
+}
+
+uint8_t CommanderEngine::next_dirty_profile_seat() const {
+    for (uint8_t s = 0; s < kMaxSeats; ++s) {
+        if ((dirty_profile_mask_ & (1U << s)) != 0U) {
+            return s;
+        }
+    }
+    return kNoSeat;
+}
+
+void CommanderEngine::clear_dirty_profile_seat(uint8_t seat) {
+    if (seat < kMaxSeats) {
+        dirty_profile_mask_ &= static_cast<uint8_t>(~(1U << seat));
+    }
+}
+
+bool CommanderEngine::consume_hello_request(uint64_t now_ms) {
+    if (!need_hello_request_ || (now_ms - last_hello_tx_ms_) < 500ULL) {
+        return false;
+    }
+    need_hello_request_ = false;
+    last_hello_tx_ms_ = now_ms;
+    return true;
+}
 } // namespace core
