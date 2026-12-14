@@ -2193,4 +2193,101 @@ void CommanderUi::refresh_turn_or_newgame_subview(uint64_t now_ms) {
     set_sub_button(8, px_from_pct(dia_, 14.0f), px_from_pct(dia_, 21.0f), ng_bw, bh,
                    "BACK", kSurfaceHiColor, 0x64748BU);
 }
+
+void CommanderUi::refresh_pod_or_deck_subview(uint64_t now_ms) {
+    const int32_t bh = std::max<int32_t>(20, px_from_pct(dia_, 8.5f));
+    const int32_t sm_bw = px_from_pct(dia_, 18.5f);
+    const int32_t xs_bw = px_from_pct(dia_, 14.0f);
+    char tbuf[48]{}, vbuf[48]{};
+
+    if (mode_ == ScreenMode::PodQr) {
+        if (editing_pin_) {
+            const uint8_t nearby = engine_->nearby_pod_count(now_ms);
+            if (nearby > 0U) {
+                std::snprintf(tbuf, sizeof(tbuf), "EDIT PIN (%u NEAR)", nearby);
+            } else {
+                std::snprintf(tbuf, sizeof(tbuf), "EDIT PIN - CH%u", core::offline_channel_for_pod(draft_pin_));
+            }
+            const int d[4] = {(draft_pin_ / 1000) % 10, (draft_pin_ / 100) % 10,
+                              (draft_pin_ / 10) % 10, draft_pin_ % 10};
+            size_t vp = 0;
+            for (int idx = 0; idx < 4; ++idx) {
+                if (idx > 0 && vp < sizeof(vbuf) - 1) vbuf[vp++] = ' ';
+                if (idx == static_cast<int>(pin_digit_cursor_)) {
+                    vp += static_cast<size_t>(std::snprintf(vbuf + vp, sizeof(vbuf) - vp, "[%d]", d[idx]));
+                } else {
+                    vp += static_cast<size_t>(std::snprintf(vbuf + vp, sizeof(vbuf) - vp, "%d", d[idx]));
+                }
+            }
+            set_label_if_changed(sub_title_, tbuf);
+            set_label_if_changed(sub_value_, vbuf);
+            set_hidden(sub_value_, false);
+            set_hidden(qr_obj_, true);
+
+            const int32_t arr_w = px_from_pct(dia_, 14.0f);
+            set_sub_button(0, -px_from_pct(dia_, 24.5f), -px_from_pct(dia_, 3.5f), arr_w, bh, LV_SYMBOL_LEFT, kSurfaceHiColor, 0x60A5FAU);
+            set_sub_button(1, -px_from_pct(dia_, 8.2f), -px_from_pct(dia_, 3.5f), xs_bw, bh, "-", kSurfaceHiColor, 0x475569U);
+            set_sub_button(2, px_from_pct(dia_, 8.2f), -px_from_pct(dia_, 3.5f), xs_bw, bh, "+", kSurfaceHiColor, 0x475569U);
+            set_sub_button(3, px_from_pct(dia_, 24.5f), -px_from_pct(dia_, 3.5f), arr_w, bh, LV_SYMBOL_RIGHT, kSurfaceHiColor, 0x60A5FAU);
+
+            const int32_t pin_bw = px_from_pct(dia_, 25.0f);
+            set_sub_button(4, -px_from_pct(dia_, 14.0f), px_from_pct(dia_, 9.0f), pin_bw, bh, "FIND", 0x0369A1U, 0x38BDF8U);
+            set_sub_button(5, px_from_pct(dia_, 14.0f), px_from_pct(dia_, 9.0f), pin_bw, bh, "PUBLIC", kSurfaceHiColor, 0x475569U);
+            set_sub_button(6, -px_from_pct(dia_, 14.0f), px_from_pct(dia_, 21.0f), pin_bw, bh, LV_SYMBOL_OK " SAVE", 0x15803DU, 0x4ADE80U);
+            set_sub_button(7, px_from_pct(dia_, 14.0f), px_from_pct(dia_, 21.0f), pin_bw, bh, "CANCEL", kSurfaceHiColor, 0x64748BU);
+            return;
+        }
+
+        const uint16_t pin = engine_->pod_id();
+        if (pin == 0U) {
+            std::snprintf(tbuf, sizeof(tbuf), "%s  PIN:0000 (PUB)", engine_->is_host() ? "HOST" : "PEER");
+        } else {
+            std::snprintf(tbuf, sizeof(tbuf), "%s  PIN:%04u CH%u", engine_->is_host() ? "HOST" : "PEER",
+                          pin, core::offline_channel_for_pod(pin));
+        }
+        set_label_if_changed(sub_title_, tbuf);
+        set_hidden(sub_value_, true);
+        update_qr_payload();
+        set_hidden(qr_obj_, false);
+
+        const int32_t q_w = px_from_pct(dia_, 15.0f);
+        set_sub_button(0, -px_from_pct(dia_, 25.0f), px_from_pct(dia_, 21.0f), q_w, bh, "PIN", kSurfaceHiColor, 0x475569U);
+        set_sub_button(1, -px_from_pct(dia_, 8.5f), px_from_pct(dia_, 21.0f), px_from_pct(dia_, 16.0f), bh, "DECK", kSurfaceHiColor, 0x60A5FAU);
+        set_sub_button(2, px_from_pct(dia_, 8.5f), px_from_pct(dia_, 21.0f), q_w, bh, "SET", kSurfaceHiColor, 0x94A3B8U);
+        set_sub_button(3, px_from_pct(dia_, 25.0f), px_from_pct(dia_, 21.0f), q_w, bh, "OK", 0x1D4ED8U, 0x60A5FAU);
+        return;
+    }
+
+    const auto& cfg = engine_->owner_config();
+    if (deck_cursor_ < 0 || deck_cursor_ >= static_cast<int8_t>(core::kMaxDeckPresets) ||
+        !cfg.decks[deck_cursor_].used) {
+        std::snprintf(tbuf, sizeof(tbuf), "DECK · STANDARD");
+        std::snprintf(vbuf, sizeof(vbuf), "NO PRESET");
+    } else {
+        const auto& d = cfg.decks[deck_cursor_];
+        char mstr[8]{};
+        size_t mp = 0;
+        static constexpr char kM[7] = "WUBRGC";
+        for (int b = 0; b < 6; ++b) {
+            if ((d.mana_mask & (1U << b)) != 0U) mstr[mp++] = kM[b];
+        }
+        if (mp == 0) mstr[mp++] = '-';
+        mstr[mp] = '\0';
+        std::snprintf(tbuf, sizeof(tbuf), "SLOT %d · %s%s", deck_cursor_ + 1, mstr,
+                      d.partner_enabled ? " PRT" : "");
+        std::snprintf(vbuf, sizeof(vbuf), "%s", d.deck_name[0] ? d.deck_name : "DECK");
+    }
+    set_label_if_changed(sub_title_, tbuf);
+    set_label_if_changed(sub_value_, vbuf);
+    set_hidden(sub_value_, false);
+
+    set_sub_button(0, -px_from_pct(dia_, 19.0f), px_from_pct(dia_, 7.0f), sm_bw, bh,
+                   LV_SYMBOL_LEFT " PREV", kSurfaceHiColor, 0x475569U);
+    set_sub_button(1, px_from_pct(dia_, 19.0f), px_from_pct(dia_, 7.0f), sm_bw, bh,
+                   "NEXT " LV_SYMBOL_RIGHT, kSurfaceHiColor, 0x475569U);
+    set_sub_button(2, -px_from_pct(dia_, 13.5f), px_from_pct(dia_, 20.5f), px_from_pct(dia_, 24.0f), bh,
+                   LV_SYMBOL_OK " LOAD", 0x15803DU, 0x4ADE80U);
+    set_sub_button(3, px_from_pct(dia_, 13.5f), px_from_pct(dia_, 20.5f), px_from_pct(dia_, 24.0f), bh,
+                   "BACK", kSurfaceHiColor, 0x64748BU);
+}
 } // namespace ui
