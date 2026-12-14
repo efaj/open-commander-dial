@@ -283,4 +283,130 @@ bool extract_json_array_slice(std::string_view json, std::string_view key, std::
 }
 
 } // namespace
+
+size_t format_state_json(const core::CommanderEngine& engine, uint64_t now_ms, std::span<char> out_buf) {
+    if (out_buf.empty()) {
+        return 0;
+    }
+    char* b = out_buf.data();
+    const size_t cap = out_buf.size();
+    size_t pos = 0;
+
+    auto append = [&](int n) -> bool {
+        if (n < 0 || pos + static_cast<size_t>(n) >= cap) {
+            return false;
+        }
+        pos += static_cast<size_t>(n);
+        return true;
+    };
+
+    const auto& t = engine.turn();
+    const auto& rng = engine.table_rng();
+    const auto& pm = engine.protocol_mismatch();
+    const uint16_t live_sec = engine.live_turn_elapsed_sec(now_ms);
+    const uint32_t log_head = engine.event_log() ? engine.event_log()->head_id() : 0U;
+    uint8_t lethal_mask = 0;
+    const uint8_t sc = engine.seat_count();
+    for (uint8_t s = 0; s < sc; ++s) {
+        if (engine.seat_needs_lethal_prompt(s, now_ms)) {
+            lethal_mask |= static_cast<uint8_t>(1U << s);
+        }
+    }
+
+    if (!append(std::snprintf(
+            b + pos, cap - pos,
+            "{\"pod_id\":%u,\"epoch\":%u,\"host_seat\":%u,\"active_deck\":%d,"
+            "\"monarch\":%d,\"init\":%d,\"storm\":%u,\"day_night\":%u,\"log_head\":%lu,"
+            "\"lethal_mask\":%u,\"victory_active\":%s,\"victory_winner\":%d,"
+            "\"resume_pending\":%s,"
+            "\"proto_mismatch\":{\"active\":%s,\"remote_ver\":%u,\"newer\":%s},"
+            "\"rng\":{\"seat\":%u,\"kind\":%u,\"val\":%u,\"stamp\":%u},"
+            "\"turn\":{\"seat\":%u,\"paused\":%s,\"nonce\":%u,\"base_sec\":%u,\"live_sec\":%u,\"stamp\":%u},"
+            "\"seats\":[",
+            engine.pod_id(),
+            engine.game_epoch(),
+            engine.home_seat(),
+            static_cast<int>(engine.owner_config().active_deck_slot),
+            engine.monarch_seat() == core::kNoSeat ? -1 : static_cast<int>(engine.monarch_seat()),
+            engine.initiative_seat() == core::kNoSeat ? -1 : static_cast<int>(engine.initiative_seat()),
+            engine.storm_count(),
+            static_cast<unsigned>(engine.day_night()),
+            static_cast<unsigned long>(log_head),
+            static_cast<unsigned>(lethal_mask),
+            engine.is_victory_active() ? "true" : "false",
+            engine.victory_winner_seat() == core::kNoSeat ? -1 : static_cast<int>(engine.victory_winner_seat()),
+            engine.is_resume_prompt_pending() ? "true" : "false",
+            (pm.active && !pm.dismissed) ? "true" : "false",
+            static_cast<unsigned>(pm.remote_ver),
+            pm.remote_is_newer ? "true" : "false",
+            rng.actor_seat,
+            static_cast<unsigned>(rng.kind),
+            rng.result,
+            rng.stamp,
+            t.active_seat,
+            t.is_paused ? "true" : "false",
+            t.picker_nonce,
+            t.base_elapsed_sec,
+            live_sec,
+            t.stamp))) {
+        return 0;
+    }
+
+    for (uint8_t s = 0; s < sc; ++s) {
+        const auto& c = engine.seat_counters(s);
+        const auto& sp = engine.seat_profile(s);
+        if (!append(std::snprintf(
+                b + pos, cap - pos,
+                "%s{\"life\":%d,\"poison\":%u,\"tax\":%u,\"tax_p\":%u,\"energy\":%u,\"rad\":%u,\"exp\":%u,"
+                "\"ring\":%u,\"spd\":%u,\"bles\":%s,\"ko\":%s,\"auto\":%s,\"prt\":%s,"
+                "\"owner\":%lu,\"guest\":%s,\"name\":\"%s\",\"tag\":\"%s\",\"color\":%u,\"deck\":\"%s\",\"mana\":%u,\"cmd\":[",
+                s == 0 ? "" : ",",
+                engine.seat_life(s),
+                c.poison,
+                c.tax_primary_steps,
+                c.tax_partner_steps,
+                c.energy,
+                c.rad,
+                c.experience,
+                c.ring_tier,
+                c.speed,
+                c.citys_blessing ? "true" : "false",
+                c.is_ko ? "true" : "false",
+                c.auto_cmdr_life_sub ? "true" : "false",
+                c.has_partner ? "true" : "false",
+                static_cast<unsigned long>(sp.owner_node_id),
+                sp.is_ephemeral_guest ? "true" : "false",
+                sp.nickname,
+                sp.arc_tag,
+                static_cast<unsigned>(engine.effective_seat_color(s)),
+                sp.deck_name,
+                static_cast<unsigned>(sp.mana_mask)))) {
+            return 0;
+        }
+        for (uint8_t src = 0; src < sc; ++src) {
+            if (!append(std::snprintf(b + pos, cap - pos, "%s%u", src == 0 ? "" : ",",
+                                      engine.cmd_damage(s, src).primary))) {
+                return 0;
+            }
+        }
+        if (!append(std::snprintf(b + pos, cap - pos, "],\"cmd_p\":["))) {
+            return 0;
+        }
+        for (uint8_t src = 0; src < sc; ++src) {
+            if (!append(std::snprintf(b + pos, cap - pos, "%s%u", src == 0 ? "" : ",",
+                                      engine.cmd_damage(s, src).partner))) {
+                return 0;
+            }
+        }
+        if (!append(std::snprintf(b + pos, cap - pos, "]}"))) {
+            return 0;
+        }
+    }
+
+    if (!append(std::snprintf(b + pos, cap - pos, "]}"))) {
+        return 0;
+    }
+    return pos;
+}
+
 } // namespace web
