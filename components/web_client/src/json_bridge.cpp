@@ -986,4 +986,57 @@ bool apply_phone_table_or_ko_intent(core::CommanderEngine& engine, std::string_v
 }
 
 } // namespace
+
+bool apply_phone_intent_json(core::CommanderEngine& engine, std::string_view json, uint64_t now_ms) {
+    char op[16]{};
+    if (!extract_json_str(json, "op", op, sizeof(op))) {
+        return false;
+    }
+    const std::string_view op_sv(op);
+    if (op_sv == "set") {
+        return apply_phone_set_intent(engine, json, now_ms);
+    }
+    if (op_sv == "flag") {
+        return apply_phone_flag_intent(engine, json, now_ms);
+    }
+    if (op_sv == "rng" || op_sv == "turn") {
+        return apply_phone_rng_or_turn_intent(engine, op_sv, json, now_ms);
+    }
+    return apply_phone_table_or_ko_intent(engine, op_sv, json, now_ms);
+}
+
+size_t format_diag_json(const hal::BoardDiagSnapshot& d, uint8_t wifi_channel, uint8_t wifi_mode,
+                        std::span<char> out_buf) {
+    if (out_buf.empty()) {
+        return 0;
+    }
+    const uint8_t ch = (wifi_channel >= 1 && wifi_channel <= 13) ? wifi_channel : d.wifi_channel;
+    const uint8_t mode = (wifi_mode <= 1U) ? wifi_mode : d.wifi_mode;
+    const int n = std::snprintf(
+        out_buf.data(), out_buf.size(),
+        "{\"raw_mv\":%u,\"filt_mv\":%u,\"soc\":%u,\"trim_mv\":%d,"
+        "\"cw\":%lu,\"ccw\":%lu,\"glitches\":%lu,"
+        "\"raw_x\":%u,\"raw_y\":%u,\"rot_x\":%u,\"rot_y\":%u,\"touch\":%s,"
+        "\"ch\":%u,\"wifi_mode\":%u,\"min_ram\":%lu}",
+        d.raw_vbat_mv,
+        d.filtered_vbat_mv,
+        static_cast<unsigned>(d.soc_pct),
+        static_cast<int>(d.adc_trim_mv),
+        static_cast<unsigned long>(d.cw_steps),
+        static_cast<unsigned long>(d.ccw_steps),
+        static_cast<unsigned long>(d.rejected_glitches),
+        d.raw_touch_x,
+        d.raw_touch_y,
+        d.rot_touch_x,
+        d.rot_touch_y,
+        d.touch_pressed ? "true" : "false",
+        static_cast<unsigned>(ch),
+        static_cast<unsigned>(mode),
+        static_cast<unsigned long>(d.min_free_internal_ram));
+    if (n < 0 || static_cast<size_t>(n) >= out_buf.size()) {
+        return 0;
+    }
+    return static_cast<size_t>(n);
+}
+
 } // namespace web
