@@ -363,4 +363,110 @@ void CommanderUi::build_opponent_arc_widgets() {
         opp_edit_dots_[i] = dot;
     }
 }
+
+void CommanderUi::build_main_hub_widgets() {
+    // Center hub labels
+    header_lbl_ = lv_label_create(root_);
+    lv_obj_set_style_text_font(header_lbl_, typo_.header, 0);
+    lv_obj_set_style_text_color(header_lbl_, lv_color_hex(kTextMuted), 0);
+    lv_obj_align(header_lbl_, LV_ALIGN_CENTER, 0, -px_from_pct(dia_, 16.5f));
+
+    life_lbl_ = lv_label_create(root_);
+    lv_obj_set_style_text_font(life_lbl_, typo_.life_huge, 0);
+    lv_obj_set_style_text_color(life_lbl_, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(life_lbl_, LV_ALIGN_CENTER, 0, -px_from_pct(dia_, 2.5f));
+
+    delta_lbl_ = lv_label_create(root_);
+    lv_obj_set_style_text_font(delta_lbl_, typo_.delta, 0);
+    lv_obj_align(delta_lbl_, LV_ALIGN_CENTER, 0, px_from_pct(dia_, 10.5f));
+
+    // Compact Home counter/designation chips row
+    chips_row_ = lv_obj_create(root_);
+    lv_obj_set_size(chips_row_, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(chips_row_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(chips_row_, 0, 0);
+    lv_obj_set_style_pad_all(chips_row_, 0, 0);
+    lv_obj_set_style_pad_column(chips_row_, std::max<int32_t>(2, px_from_pct(dia_, 1.0f)), 0);
+    lv_obj_set_flex_flow(chips_row_, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(chips_row_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(chips_row_, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+    lv_obj_align(chips_row_, LV_ALIGN_CENTER, 0, px_from_pct(dia_, 19.5f));
+
+    const int32_t chip_h = std::max<int32_t>(16, px_from_pct(dia_, 6.2f));
+    const int32_t chip_icon_sz = std::max<int32_t>(10, px_from_pct(dia_, 3.4f));
+    for (uint8_t i = 0; i < kMaxHomeChips; ++i) {
+        lv_obj_t* c = lv_obj_create(chips_row_);
+        lv_obj_set_size(c, LV_SIZE_CONTENT, chip_h);
+        style_pill(c, kSurfaceColor, 0x334155U, chip_h / 2);
+        lv_obj_set_style_pad_hor(c, std::max<int32_t>(3, px_from_pct(dia_, 1.4f)), 0);
+        lv_obj_set_style_pad_column(c, std::max<int32_t>(2, px_from_pct(dia_, 0.7f)), 0);
+        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
+
+        lv_obj_t* ic = lv_obj_create(c);
+        lv_obj_set_size(ic, chip_icon_sz, chip_icon_sz);
+        lv_obj_set_style_bg_opa(ic, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(ic, 0, 0);
+        lv_obj_set_style_pad_all(ic, 0, 0);
+        lv_obj_remove_flag(ic, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+        lv_obj_set_user_data(ic, &chip_icon_specs_[i]);
+        lv_obj_add_event_cb(ic, draw_vector_icon_event_cb, LV_EVENT_DRAW_MAIN, nullptr);
+        lv_obj_add_flag(ic, LV_OBJ_FLAG_HIDDEN);
+
+        lv_obj_t* cl = lv_label_create(c);
+        lv_obj_set_style_text_font(cl, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_color(cl, lv_color_hex(0xF8FAFCU), 0);
+
+        chip_objs_[i] = c;
+        chip_icons_[i] = ic;
+        chip_lbls_[i] = cl;
+    }
+
+    // --no-encoder visual -/+ indicators on center left/right halves
+    noenc_minus_lbl_ = lv_label_create(root_);
+    lv_label_set_text(noenc_minus_lbl_, "-");
+    lv_obj_set_style_text_font(noenc_minus_lbl_, typo_.delta, 0);
+    lv_obj_set_style_text_color(noenc_minus_lbl_, lv_color_hex(0x64748B), 0);
+    lv_obj_align(noenc_minus_lbl_, LV_ALIGN_CENTER, -px_from_pct(dia_, 22.0f), -px_from_pct(dia_, 1.5f));
+
+    noenc_plus_lbl_ = lv_label_create(root_);
+    lv_label_set_text(noenc_plus_lbl_, "+");
+    lv_obj_set_style_text_font(noenc_plus_lbl_, typo_.delta, 0);
+    lv_obj_set_style_text_color(noenc_plus_lbl_, lv_color_hex(0x64748B), 0);
+    lv_obj_align(noenc_plus_lbl_, LV_ALIGN_CENTER, px_from_pct(dia_, 22.0f), -px_from_pct(dia_, 1.5f));
+
+    if (hal_->capabilities().has_rotary_encoder) {
+        lv_obj_add_flag(noenc_minus_lbl_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(noenc_plus_lbl_, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    // Bottom ~70 deg Mode Dock (3 pills: CTR, TURN, POD)
+    static constexpr const char* kDockNames[3] = {"CTR", "TURN", "POD"};
+    static constexpr float kDockAngles[3] = {209.0f, 180.0f, 151.0f};
+    const int32_t pill_w = px_from_pct(dia_, 18.0f);
+    const int32_t pill_h = std::max<int32_t>(20, px_from_pct(dia_, 8.5f));
+    const float dock_r = static_cast<float>(px_from_pct(dia_, 38.0f));
+
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t* p = lv_obj_create(root_);
+        lv_obj_set_size(p, pill_w, pill_h);
+        style_pill(p, kSurfaceColor, 0x334155U, pill_h / 2);
+        lv_obj_remove_flag(p, LV_OBJ_FLAG_CLICKABLE);
+        int32_t px = 0;
+        int32_t py = 0;
+        polar_to_xy(cx_, cy_, dock_r, kDockAngles[i], px, py);
+        lv_obj_set_pos(p, px - pill_w / 2, py - pill_h / 2);
+
+        lv_obj_t* l = lv_label_create(p);
+        lv_label_set_text(l, kDockNames[i]);
+        lv_obj_set_style_text_font(l, typo_.pill, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(0xE2E8F0), 0);
+        lv_obj_center(l);
+
+        dock_pills_[i] = p;
+        dock_labels_[i] = l;
+    }
+}
 } // namespace ui
