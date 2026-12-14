@@ -156,5 +156,70 @@ svg.ic{width:16px;height:16px;flex:0 0 auto;display:inline-block;vertical-align:
   <button class="tab" role="tab" aria-selected="false" aria-controls="paneLog" id="tabLog" onclick="setTab('log')"><svg class="ic"><use href="#i-log"/></svg><span>History</span></button>
 </div>
 
+<div id="panePod" role="tabpanel" class="panel">
+  <div id="podSeats" class="seats"></div>
+  <div id="podBar" class="row wrap jb"></div>
+  <div id="guestBox" class="own-sec hide"></div>
+</div>
+<div id="paneCmd" role="tabpanel" class="panel hide"></div>
+<div id="paneCtr" role="tabpanel" class="panel hide"></div>
+<div id="paneTbl" role="tabpanel" class="panel hide"></div>
+<div id="paneOwn" role="tabpanel" class="panel hide"></div>
+<div id="paneLog" role="tabpanel" class="panel hide">
+  <div class="log-toolbar">
+    <div class="search-box">
+      <svg class="ic" style="color:var(--mut)"><use href="#i-search"/></svg>
+      <input id="logSearch" class="search-in" type="search" placeholder="Search player, mechanic, -7, d20..." autocomplete="off">
+      <button id="logClearBtn" class="search-clr hide" title="Clear search" aria-label="Clear search"><svg class="ic"><use href="#i-clear"/></svg></button>
+    </div>
+    <div id="logPlayerFilters" class="filter-strip"></div>
+    <div id="logCatFilters" class="filter-strip"></div>
+    <div class="log-meta">
+      <span id="logCountLbl">No events yet</span>
+      <button id="copyLogBtn" class="pill sm" onclick="copyFilteredLog()"><svg class="ic"><use href="#i-copy"/></svg><span id="copyLogTxt">Copy Log</span></button>
+    </div>
+  </div>
+  <div id="logList" class="log-list"></div>
+</div>
+
+<template id="tplSeatCard">
+  <div class="scard">
+    <div class="smeta"><div class="row" style="gap:5px"><b class="sn"></b><span class="sown"></span></div><div class="stags"></div></div>
+    <b class="slife" style="font-size:24px"></b>
+  </div>
+</template>
+
+<template id="tplCmdRow">
+  <div class="mrow">
+    <div class="mtitle"><span class="sname"></span><b class="sval"></b><span class="lbadge hide">Lethal</span></div>
+    <div class="row"><button class="pill sm bm1">-1</button><button class="pill sm bp1">+1</button><button class="pill sm bp5">+5</button></div>
+  </div>
+</template>
+
+<template id="tplCtrRow">
+  <div class="mrow">
+    <div>
+      <div class="mtitle"><svg class="ic cic"></svg><span class="clbl"></span><span class="lbadge hide">Lethal</span></div>
+      <div class="msub"></div>
+      <div class="pips hide"><span class="pip"></span><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
+    </div>
+    <div class="row"><button class="pill sm cm1">-1</button><button class="pill sm cp1">+1</button></div>
+  </div>
+</template>
+
+<template id="tplLogRow">
+  <div class="lrow">
+    <div class="lmain">
+      <span class="sbadge actor"></span>
+      <span class="arr hide" style="color:var(--mut)">&rarr;</span>
+      <span class="sbadge tgt hide"></span>
+      <svg class="ic lic" style="color:var(--mut)"></svg>
+      <span class="ltxt"></span>
+      <span class="dpill hide"></span>
+    </div>
+    <span class="ltime"></span>
+  </div>
+</template>
+
 </body>
 </html>
