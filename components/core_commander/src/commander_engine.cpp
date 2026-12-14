@@ -1061,4 +1061,82 @@ bool CommanderEngine::restore_from_checkpoint(const StateSnapshot& snap,
     dirty_sync_ = true;
     return true;
 }
+
+void CommanderEngine::report_protocol_mismatch(uint8_t remote_ver, uint64_t now_ms) {
+    if (proto_mismatch_.active && proto_mismatch_.remote_ver == remote_ver &&
+        (now_ms - proto_mismatch_.last_seen_ms) < 5000ULL) {
+        return;
+    }
+    const bool new_ver = (!proto_mismatch_.active || proto_mismatch_.remote_ver != remote_ver);
+    proto_mismatch_.active = true;
+    if (new_ver) {
+        proto_mismatch_.dismissed = false;
+    }
+    proto_mismatch_.remote_ver = remote_ver;
+    proto_mismatch_.remote_is_newer = (remote_ver > 1U);
+    proto_mismatch_.last_seen_ms = now_ms;
+}
+
+void CommanderEngine::dismiss_protocol_mismatch() {
+    proto_mismatch_.dismissed = true;
+}
+
+void CommanderEngine::tick(uint64_t now_ms) {
+    for (uint8_t i = 0; i < kMaxGestures; ++i) {
+        if (gestures_[i].active && (now_ms - gestures_[i].last_input_ms) > kGestureLockMs) {
+            gestures_[i].active = false;
+        }
+    }
+    for (uint8_t s = 0; s < kMaxSeats; ++s) {
+        if (life_previews_[s].delta != 0 && (now_ms - life_previews_[s].last_edit_ms) > kDeltaPreviewMs) {
+            life_previews_[s].delta = 0;
+        }
+        clear_lethal_suppression_if_recovered(s);
+    }
+    if (event_log_ != nullptr) {
+        event_log_->flush_settled(now_ms);
+    }
+    maybe_failover_host(now_ms);
+}
+
+uint16_t CommanderEngine::live_turn_elapsed_sec(uint64_t now_ms) const {
+    if (turn_.is_paused || now_ms <= local_turn_anchor_ms_) {
+        return turn_.base_elapsed_sec;
+    }
+    const uint64_t delta_sec = (now_ms - local_turn_anchor_ms_) / 1000ULL;
+    const uint64_t total = static_cast<uint64_t>(turn_.base_elapsed_sec) + delta_sec;
+    return static_cast<uint16_t>(std::min<uint64_t>(total, 65535ULL));
+}
+
+void CommanderEngine::update_peer_presence(uint32_t peer_id, uint8_t seat, uint8_t focus_seat,
+                                            FieldKind focus_field, uint64_t now_ms) {
+    if (peer_id == 0) {
+        return;
+    }
+    int empty_idx = -1;
+    int oldest_idx = 0;
+    for (int i = 0; i < static_cast<int>(kMaxWriters); ++i) {
+        if (peers_[i].node_id == peer_id) {
+            peers_[i].last_seen_ms = now_ms;
+            if (seat < kMaxSeats) {
+                peers_[i].home_seat = seat;
+            }
+            peers_[i].focus_seat = focus_seat;
+            peers_[i].focus_field = focus_field;
+            return;
+        }
+        if (peers_[i].node_id == 0 && empty_idx < 0) {
+            empty_idx = i;
+        }
+        if (peers_[i].last_seen_ms < peers_[oldest_idx].last_seen_ms) {
+            oldest_idx = i;
+        }
+    }
+    const int idx = (empty_idx >= 0) ? empty_idx : oldest_idx;
+    peers_[idx].node_id = peer_id;
+    peers_[idx].last_seen_ms = now_ms;
+    peers_[idx].home_seat = (seat < kMaxSeats) ? seat : kNoSeat;
+    peers_[idx].focus_seat = focus_seat;
+    peers_[idx].focus_field = focus_field;
+}
 } // namespace core
