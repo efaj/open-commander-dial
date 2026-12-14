@@ -216,5 +216,139 @@ esp_err_t handle_ota_install_post(httpd_req_t* req) {
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, "{\"ok\":true,\"queued\":\"install\"}");
 }
+
+esp_err_t handle_diag_get(httpd_req_t* req) {
+    if (!check_http_pin(req)) return ESP_FAIL;
+    hal::BoardDiagSnapshot d = g_ctx.hal ? g_ctx.hal->diag_snapshot() : hal::BoardDiagSnapshot{};
+    d.adc_trim_mv = g_ctx.engine->owner_config().hw.adc_trim_mv;
+    const auto rot = g_ctx.engine->owner_config().hw.rotation;
+    const uint16_t w = (g_ctx.caps && g_ctx.caps->screen_width) ? g_ctx.caps->screen_width : 360U;
+    const uint16_t h = (g_ctx.caps && g_ctx.caps->screen_height) ? g_ctx.caps->screen_height : 360U;
+    if (rot == core::ScreenRotation::Rot90) {
+        d.rot_touch_x = d.raw_touch_y;
+        d.rot_touch_y = static_cast<uint16_t>((w > d.raw_touch_x) ? (w - 1U - d.raw_touch_x) : 0U);
+    } else if (rot == core::ScreenRotation::Rot180) {
+        d.rot_touch_x = static_cast<uint16_t>((w > d.raw_touch_x) ? (w - 1U - d.raw_touch_x) : 0U);
+        d.rot_touch_y = static_cast<uint16_t>((h > d.raw_touch_y) ? (h - 1U - d.raw_touch_y) : 0U);
+    } else if (rot == core::ScreenRotation::Rot270) {
+        d.rot_touch_x = static_cast<uint16_t>((h > d.raw_touch_y) ? (h - 1U - d.raw_touch_y) : 0U);
+        d.rot_touch_y = d.raw_touch_x;
+    } else {
+        d.rot_touch_x = d.raw_touch_x;
+        d.rot_touch_y = d.raw_touch_y;
+    }
+    char buf[512];
+    const size_t n = web::format_diag_json(d, g_ctx.wifi_channel, g_ctx.wifi_mode, buf);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    return httpd_resp_send(req, buf, static_cast<ssize_t>(n));
+}
+
+esp_err_t handle_ota_post(httpd_req_t* req) {
+    const char* hdr_isa = nullptr;
+    (void)hdr_isa;
+    char expected_buf[96];
+    if (httpd_req_get_hdr_value_str(req, "X-Target-Chip", expected_buf, sizeof(expected_buf)) == ESP_OK) {
+        if (std::strcmp(expected_buf, g_ctx.caps->chip_name) != 0) {
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "ISA/Chip mismatch");
+            return ESP_FAIL;
+        }
+    }
+
+    const esp_partition_t* update_part = esp_ota_get_next_update_partition(nullptr);
+    if (update_part == nullptr) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No OTA partition");
+        return ESP_FAIL;
+    }
+
+    esp_ota_handle_t ota_handle = 0;
+    bool ota_started = false;
+    uint8_t chunk[1024];
+    int remaining = req->content_len;
+    bool checked_header = false;
+
+    while (remaining > 0) {
+        const int to_read = (remaining < static_cast<int>(sizeof(chunk))) ? remaining : static_cast<int>(sizeof(chunk));
+        const int recv_len = httpd_req_recv(req, reinterpret_cast<char*>(chunk), static_cast<size_t>(to_read));
+        if (recv_len <= 0) {
+            if (recv_len == HTTPD_SOCK_ERR_TIMEOUT) continue;
+            if (ota_started) esp_ota_abort(ota_handle);
+            return ESP_FAIL;
+        }
+
+        const uint8_t* payload = chunk;
+        int payload_len = recv_len;
+        if (!checked_header) {
+            checked_header = true;
+            if (recv_len >= static_cast<int>(sizeof(FirmwareManifestHeader))) {
+                FirmwareManifestHeader mh{};
+                std::memcpy(&mh, chunk, sizeof(mh));
+                if (mh.magic == kManifestMagic) {
+                    if (std::strncmp(mh.isa, g_ctx.caps->isa_name, sizeof(mh.isa)) != 0 ||
+                        std::strncmp(mh.chip, g_ctx.caps->chip_name, sizeof(mh.chip)) != 0) {
+                        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "OTA manifest ISA/chip mismatch");
+                        return ESP_FAIL;
+                    }
+                    payload += sizeof(FirmwareManifestHeader);
+                    payload_len -= static_cast<int>(sizeof(FirmwareManifestHeader));
+                }
+            }
+            if (esp_ota_begin(update_part, OTA_WITH_SEQUENTIAL_WRITES, &ota_handle) != ESP_OK) {
+                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "esp_ota_begin failed");
+                return ESP_FAIL;
+            }
+            ota_started = true;
+        }
+
+        if (payload_len > 0 && esp_ota_write(ota_handle, payload, static_cast<size_t>(payload_len)) != ESP_OK) {
+            esp_ota_abort(ota_handle);
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "esp_ota_write failed");
+            return ESP_FAIL;
+        }
+        remaining -= recv_len;
+    }
+
+    if (!ota_started || esp_ota_end(ota_handle) != ESP_OK || esp_ota_set_boot_partition(update_part) != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "OTA validation failed");
+        return ESP_FAIL;
+    }
+    httpd_resp_sendstr(req, "{\"ok\":true}");
+    return ESP_OK;
+}
+
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+esp_err_t handle_ws(httpd_req_t* req) {
+    if (req->method == HTTP_GET) {
+        char json_buf[3072];
+        const size_t n = web::format_state_json(*g_ctx.engine, monotonic_ms(), json_buf);
+        if (n > 0) {
+            httpd_ws_frame_t pkt{};
+            pkt.type = HTTPD_WS_TYPE_TEXT;
+            pkt.payload = reinterpret_cast<uint8_t*>(json_buf);
+            pkt.len = n;
+            (void)httpd_ws_send_frame(req, &pkt);
+        }
+        return ESP_OK;
+    }
+
+    httpd_ws_frame_t pkt{};
+    pkt.type = HTTPD_WS_TYPE_TEXT;
+    if (httpd_ws_recv_frame(req, &pkt, 0) != ESP_OK || pkt.len == 0 || pkt.len >= 512) {
+        return ESP_OK;
+    }
+    uint8_t rx_buf[512]{};
+    pkt.payload = rx_buf;
+    if (httpd_ws_recv_frame(req, &pkt, pkt.len) == ESP_OK) {
+        if (web::apply_phone_intent_json(
+                *g_ctx.engine,
+                std::string_view(reinterpret_cast<const char*>(rx_buf), pkt.len),
+                monotonic_ms())) {
+            g_ctx.mutated.store(true);
+        }
+    }
+    return ESP_OK;
+}
+#endif
+
 } // namespace
 } // namespace esp_net
