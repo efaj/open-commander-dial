@@ -1970,4 +1970,141 @@ void CommanderUi::set_sub_button(uint8_t idx, int32_t x_off, int32_t y_off, int3
     set_hidden(b, false);
     if (idx + 1 > active_sub_btns_) active_sub_btns_ = static_cast<uint8_t>(idx + 1);
 }
+
+void CommanderUi::refresh_counters_subview() {
+    const int32_t bh = std::max<int32_t>(20, px_from_pct(dia_, 8.5f));
+    const int32_t sm_bw = px_from_pct(dia_, 18.5f);
+    const int32_t xs_bw = px_from_pct(dia_, 14.0f);
+    char tbuf[48]{}, vbuf[48]{};
+
+    const auto& c = engine_->seat_counters(editing_seat_);
+    const uint16_t cur_val = counter_display_val(*engine_, editing_seat_, selected_counter_);
+    if (selected_counter_ == core::FieldKind::Storm) {
+        std::snprintf(tbuf, sizeof(tbuf), "TABLE STORM %u/2", ctr_page_ + 1U);
+    } else {
+        char sname[16]{};
+        format_seat_short(editing_seat_, sname, sizeof(sname));
+        std::snprintf(tbuf, sizeof(tbuf), "%s %s %u/2", sname, counter_name(selected_counter_), ctr_page_ + 1U);
+    }
+    if (selected_counter_ == core::FieldKind::Monarch ||
+        selected_counter_ == core::FieldKind::Initiative ||
+        selected_counter_ == core::FieldKind::CitysBlessing) {
+        const bool on = (selected_counter_ == core::FieldKind::Monarch)
+                            ? (engine_->monarch_seat() == editing_seat_)
+                            : ((selected_counter_ == core::FieldKind::Initiative)
+                                   ? (engine_->initiative_seat() == editing_seat_)
+                                   : c.citys_blessing);
+        std::snprintf(vbuf, sizeof(vbuf), "%s", on ? "ON" : "OFF");
+    } else if (selected_counter_ == core::FieldKind::TaxPrimary || selected_counter_ == core::FieldKind::TaxPartner) {
+        std::snprintf(vbuf, sizeof(vbuf), "+%u", cur_val);
+    } else {
+        std::snprintf(vbuf, sizeof(vbuf), "%u", cur_val);
+    }
+    set_label_if_changed(sub_title_, tbuf);
+    set_label_if_changed(sub_value_, vbuf);
+    set_hidden(sub_value_, false);
+
+    set_sub_button(0, -px_from_pct(dia_, 20.0f), -px_from_pct(dia_, 18.0f), xs_bw, bh, "-", kSurfaceHiColor, 0x475569U);
+    set_sub_button(1, px_from_pct(dia_, 20.0f), -px_from_pct(dia_, 18.0f), xs_bw, bh, "+", kSurfaceHiColor, 0x475569U);
+
+    char b2[12], b3[12], b4[12], b5[12], b6[12];
+    if (ctr_page_ == 0) {
+        if (c.poison > 0) std::snprintf(b2, sizeof(b2), "%u", c.poison);
+        else std::snprintf(b2, sizeof(b2), "PSN");
+        if (c.energy > 0) std::snprintf(b3, sizeof(b3), "%u", c.energy);
+        else std::snprintf(b3, sizeof(b3), "NRG");
+        if (c.experience > 0) std::snprintf(b4, sizeof(b4), "XP:%u", c.experience);
+        else std::snprintf(b4, sizeof(b4), "EXP");
+        if (c.tax_primary_steps > 0) std::snprintf(b5, sizeof(b5), "TX+%u", c.tax_primary_steps * 2U);
+        else std::snprintf(b5, sizeof(b5), "TAX");
+
+        const bool psn_sel = (selected_counter_ == core::FieldKind::Poison);
+        const bool nrg_sel = (selected_counter_ == core::FieldKind::Energy);
+        const bool exp_sel = (selected_counter_ == core::FieldKind::Experience);
+        const bool tax_sel = (selected_counter_ == core::FieldKind::TaxPrimary);
+        const bool mon_on = (engine_->monarch_seat() == editing_seat_);
+        const bool mon_sel = (selected_counter_ == core::FieldKind::Monarch);
+        const bool ini_on = (engine_->initiative_seat() == editing_seat_);
+        const bool ini_sel = (selected_counter_ == core::FieldKind::Initiative);
+
+        set_sub_button(2, -px_from_pct(dia_, 20.5f), -px_from_pct(dia_, 4.0f), sm_bw, bh, b2,
+                       psn_sel ? 0x15803DU : kSurfaceHiColor,
+                       (psn_sel || c.poison > 0) ? 0x4ADE80U : 0x475569U,
+                       VectorIconKind::PoisonPhi, c.poison > 0 ? 0x4ADE80U : 0xF8FAFCU);
+        set_sub_button(3, 0, -px_from_pct(dia_, 4.0f), sm_bw, bh, b3,
+                       nrg_sel ? 0x0369A1U : kSurfaceHiColor,
+                       (nrg_sel || c.energy > 0) ? 0x38BDF8U : 0x475569U,
+                       VectorIconKind::EnergyBolt, c.energy > 0 ? 0x38BDF8U : 0xF8FAFCU);
+        set_sub_button(4, px_from_pct(dia_, 20.5f), -px_from_pct(dia_, 4.0f), sm_bw, bh, b4,
+                       exp_sel ? 0x3730A3U : kSurfaceHiColor,
+                       (exp_sel || c.experience > 0) ? 0x818CF8U : 0x475569U);
+        set_sub_button(5, -px_from_pct(dia_, 20.5f), px_from_pct(dia_, 8.0f), sm_bw, bh, b5,
+                       tax_sel ? 0x15803DU : kSurfaceHiColor,
+                       (tax_sel || c.tax_primary_steps > 0) ? 0x4ADE80U : 0x475569U);
+        set_sub_button(6, 0, px_from_pct(dia_, 8.0f), sm_bw, bh, "",
+                       mon_on ? 0x78350FU : kSurfaceHiColor,
+                       (mon_on || mon_sel) ? kMonarchGold : 0x475569U,
+                       VectorIconKind::MonarchCrown, mon_on ? kMonarchGold : 0xF8FAFCU);
+        set_sub_button(7, px_from_pct(dia_, 20.5f), px_from_pct(dia_, 8.0f), sm_bw, bh, "INIT",
+                       ini_on ? 0x92400EU : kSurfaceHiColor,
+                       (ini_on || ini_sel) ? 0xF59E0BU : 0x475569U);
+
+        set_sub_button(8, -px_from_pct(dia_, 13.5f), px_from_pct(dia_, 21.0f), px_from_pct(dia_, 24.5f), bh,
+                       "MORE " LV_SYMBOL_RIGHT, kSurfaceHiColor, 0x64748BU);
+        set_sub_button(9, px_from_pct(dia_, 13.5f), px_from_pct(dia_, 21.0f), px_from_pct(dia_, 24.5f), bh,
+                       LV_SYMBOL_OK " DONE", 0x1D4ED8U, 0x60A5FAU);
+        return;
+    }
+
+    const uint8_t stm = engine_->storm_count();
+    if (c.rad > 0) std::snprintf(b2, sizeof(b2), "RD:%u", c.rad);
+    else std::snprintf(b2, sizeof(b2), "RAD");
+    if (stm > 0) std::snprintf(b3, sizeof(b3), "ST:%u", stm);
+    else std::snprintf(b3, sizeof(b3), "STRM");
+    if (c.ring_tier > 0) std::snprintf(b4, sizeof(b4), "RN:%u", c.ring_tier);
+    else std::snprintf(b4, sizeof(b4), "RING");
+    if (c.tax_partner_steps > 0) std::snprintf(b5, sizeof(b5), "T2+%u", c.tax_partner_steps * 2U);
+    else std::snprintf(b5, sizeof(b5), "TAX2");
+    if (c.speed > 0) std::snprintf(b6, sizeof(b6), "SP:%u", c.speed);
+    else std::snprintf(b6, sizeof(b6), "SPD");
+
+    const bool rad_sel = (selected_counter_ == core::FieldKind::Rad);
+    const bool stm_sel = (selected_counter_ == core::FieldKind::Storm);
+    const bool rng_sel = (selected_counter_ == core::FieldKind::RingTier);
+    const bool tx2_sel = (selected_counter_ == core::FieldKind::TaxPartner);
+    const bool spd_sel = (selected_counter_ == core::FieldKind::Speed);
+    const bool bles_on = c.citys_blessing;
+    const bool bles_sel = (selected_counter_ == core::FieldKind::CitysBlessing);
+
+    set_sub_button(2, -px_from_pct(dia_, 20.5f), -px_from_pct(dia_, 4.0f), sm_bw, bh, b2,
+                   rad_sel ? 0x3F6212U : kSurfaceHiColor, (rad_sel || c.rad > 0) ? 0x84CC16U : 0x475569U);
+    set_sub_button(3, 0, -px_from_pct(dia_, 4.0f), sm_bw, bh, b3,
+                   stm_sel ? 0x3730A3U : kSurfaceHiColor, (stm_sel || stm > 0) ? 0x818CF8U : 0x475569U);
+    set_sub_button(4, px_from_pct(dia_, 20.5f), -px_from_pct(dia_, 4.0f), sm_bw, bh, b4,
+                   rng_sel ? 0x854D0EU : kSurfaceHiColor, (rng_sel || c.ring_tier > 0) ? kGoldColor : 0x475569U);
+    set_sub_button(5, -px_from_pct(dia_, 20.5f), px_from_pct(dia_, 8.0f), sm_bw, bh, b5,
+                   tx2_sel ? 0x15803DU : kSurfaceHiColor,
+                   (tx2_sel || c.tax_partner_steps > 0) ? 0x4ADE80U : 0x475569U);
+    set_sub_button(6, 0, px_from_pct(dia_, 8.0f), sm_bw, bh, b6,
+                   spd_sel ? 0x9A3412U : kSurfaceHiColor, (spd_sel || c.speed > 0) ? 0xF97316U : 0x475569U);
+    set_sub_button(7, px_from_pct(dia_, 20.5f), px_from_pct(dia_, 8.0f), sm_bw, bh, "BLES",
+                   bles_on ? 0x581C87U : kSurfaceHiColor, (bles_on || bles_sel) ? 0xC084FCU : 0x475569U);
+
+    const core::DayNight dn = engine_->day_night();
+    const VectorIconKind dn_icon = (dn == core::DayNight::Night) ? VectorIconKind::NightMoon : VectorIconKind::DaySun;
+    const uint32_t dn_bg = (dn == core::DayNight::Day) ? 0x78350FU
+                                                       : ((dn == core::DayNight::Night) ? 0x312E81U : kSurfaceHiColor);
+    const uint32_t dn_br = (dn == core::DayNight::Day) ? kGoldColor
+                                                       : ((dn == core::DayNight::Night) ? 0x818CF8U : 0x475569U);
+    const uint32_t dn_fg = (dn == core::DayNight::Day) ? kGoldColor
+                                                       : ((dn == core::DayNight::Night) ? 0xC7D2FEU : 0x94A3B8U);
+    const char* dn_txt = (dn == core::DayNight::Day) ? "DAY" : ((dn == core::DayNight::Night) ? "NGT" : "D/N");
+
+    const int32_t p1_bw = px_from_pct(dia_, 21.5f);
+    set_sub_button(8, -px_from_pct(dia_, 19.8f), px_from_pct(dia_, 19.5f), p1_bw, bh,
+                   LV_SYMBOL_LEFT " BACK", kSurfaceHiColor, 0x64748BU);
+    set_sub_button(9, 0, px_from_pct(dia_, 19.5f), px_from_pct(dia_, 16.5f), bh, dn_txt, dn_bg, dn_br, dn_icon, dn_fg);
+    set_sub_button(10, px_from_pct(dia_, 19.8f), px_from_pct(dia_, 19.5f), p1_bw, bh,
+                   LV_SYMBOL_OK " OK", 0x1D4ED8U, 0x60A5FAU);
+}
 } // namespace ui
