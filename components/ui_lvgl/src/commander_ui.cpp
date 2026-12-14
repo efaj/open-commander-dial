@@ -1421,4 +1421,105 @@ void CommanderUi::handle_bezel_button(const hal::InputSnapshot& in, uint64_t now
     }
     prev_button_pressed_ = in.button_pressed;
 }
+
+void CommanderUi::handle_touch_gesture(const hal::InputSnapshot& in, int32_t tx, int32_t ty, uint64_t now_ms) {
+    const float dx_c = static_cast<float>(tx - cx_);
+    const float dy_c = static_cast<float>(ty - cy_);
+    const float r_pct = (std::sqrt(dx_c * dx_c + dy_c * dy_c) * 200.0f) / static_cast<float>(dia_);
+
+    if (!in.touch_pressed) {
+        if (touch_state_ == TouchGestureState::Pressed && !long_press_fired_) {
+            const float mv_dx = static_cast<float>(tx - press_x_);
+            const float mv_dy = static_cast<float>(ty - press_y_);
+            const float travel_pct = (std::sqrt(mv_dx * mv_dx + mv_dy * mv_dy) * 100.0f) / static_cast<float>(dia_);
+            if (travel_pct < 4.0f) {
+                handle_touch_tap(press_x_, press_y_, now_ms);
+                const auto& r_after = engine_->table_rng();
+                if (r_after.stamp != last_seen_rng_stamp_) {
+                    last_seen_rng_stamp_ = r_after.stamp;
+                    if (r_after.kind != core::RngKind::None) {
+                        open_rng_overlay(now_ms, false);
+                    }
+                }
+            }
+        }
+        holding_reset_ = false;
+        touch_state_ = TouchGestureState::Idle;
+        return;
+    }
+
+    if (touch_state_ == TouchGestureState::Idle) {
+        touch_state_ = TouchGestureState::Pressed;
+        press_x_ = tx;
+        press_y_ = ty;
+        press_ms_ = now_ms;
+        long_press_fired_ = false;
+        holding_reset_ = (mode_ == ScreenMode::TurnDice && point_in_obj(sub_btns_[6], tx, ty));
+        scrub_last_deg_ = xy_to_clock_deg(cx_, cy_, tx, ty);
+        scrub_accum_deg_ = 0.0f;
+    } else if (touch_state_ == TouchGestureState::Pressed) {
+        const float mv_dx = static_cast<float>(tx - press_x_);
+        const float mv_dy = static_cast<float>(ty - press_y_);
+        const float travel_pct = (std::sqrt(mv_dx * mv_dx + mv_dy * mv_dy) * 100.0f) / static_cast<float>(dia_);
+
+        if (holding_reset_) {
+            last_activity_ms_ = now_ms;
+            if (!point_in_obj(sub_btns_[6], tx, ty)) {
+                holding_reset_ = false;
+            } else if (!long_press_fired_ && (now_ms - press_ms_) >= kResetHoldMs) {
+                long_press_fired_ = true;
+                holding_reset_ = false;
+                engine_->reset_new_game(engine_->seat_count(), engine_->table_config().starting_life, now_ms);
+                emit_haptic(hal::HapticEffect::AlertDouble);
+                set_screen_mode(ScreenMode::MainLife, now_ms);
+            }
+        } else if (!hal_->capabilities().has_rotary_encoder && r_pct >= 35.0f && travel_pct > 4.0f) {
+            touch_state_ = TouchGestureState::ScrubActive;
+        } else if (!long_press_fired_ && travel_pct < 3.5f && (now_ms - press_ms_) >= 450ULL) {
+            long_press_fired_ = true;
+            handle_touch_long_press(press_x_, press_y_, now_ms);
+        }
+    }
+
+    if (touch_state_ == TouchGestureState::ScrubActive) {
+        const float cur_deg = xy_to_clock_deg(cx_, cy_, tx, ty);
+        const float dd = angle_diff_deg(cur_deg, scrub_last_deg_);
+        scrub_last_deg_ = cur_deg;
+        scrub_accum_deg_ += dd;
+        constexpr float kDegPerStep = 16.0f;
+        while (scrub_accum_deg_ >= kDegPerStep) {
+            apply_rotary_steps(1, now_ms);
+            scrub_accum_deg_ -= kDegPerStep;
+        }
+        while (scrub_accum_deg_ <= -kDegPerStep) {
+            apply_rotary_steps(-1, now_ms);
+            scrub_accum_deg_ += kDegPerStep;
+        }
+    }
+}
+
+void CommanderUi::update_idle_auto_revert(uint64_t now_ms) {
+    const bool ota_busy = (mode_ == ScreenMode::OtaUpdate) &&
+                          (ota_status_.status == core::OtaCheckStatus::Checking ||
+                           ota_status_.status == core::OtaCheckStatus::Downloading ||
+                           ota_status_.status == core::OtaCheckStatus::Verifying);
+    const bool pin_screen = (mode_ == ScreenMode::ResumeMatch || mode_ == ScreenMode::Diagnostics);
+    const uint64_t timeout = (phone_setup_mode_ || editing_text_mode_ != 0 || ota_busy || pin_screen)
+                                 ? 120000ULL
+                                 : ((mode_ == ScreenMode::PodQr || mode_ == ScreenMode::DeckSelect ||
+                                     mode_ == ScreenMode::OwnerSettings || mode_ == ScreenMode::NewGame ||
+                                     mode_ == ScreenMode::OtaUpdate)
+                                        ? core::kQrIdleRevertMs
+                                        : core::kIdleRevertMs);
+    if (!ota_busy && !pin_screen && (mode_ != ScreenMode::MainLife || editing_seat_ != engine_->home_seat()) &&
+        (now_ms - last_activity_ms_) >= timeout) {
+        editing_seat_ = engine_->home_seat();
+        mode_ = ScreenMode::MainLife;
+        editing_pin_ = false;
+        editing_text_mode_ = 0;
+        phone_setup_mode_ = false;
+        holding_reset_ = false;
+        sync_focus_hint();
+    }
+}
 } // namespace ui
