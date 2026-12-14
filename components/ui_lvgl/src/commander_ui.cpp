@@ -2794,4 +2794,125 @@ void CommanderUi::trigger_resume_new_game(uint64_t now_ms) {
         refresh_ui(now_ms);
     }
 }
+
+void CommanderUi::refresh_victory_overlay(uint64_t /*now_ms*/) {
+    if (victory_overlay_ == nullptr || engine_ == nullptr) return;
+    if (rng_overlay_active_ || !engine_->is_victory_active()) {
+        set_hidden(victory_overlay_, true);
+        return;
+    }
+    const uint8_t win_seat = engine_->victory_winner_seat();
+    char wbuf[36]{};
+    if (win_seat < core::kMaxSeats) {
+        char sname[16]{};
+        format_seat_short(win_seat, sname, sizeof(sname));
+        std::snprintf(wbuf, sizeof(wbuf), "%s\nWINS!", sname);
+        set_bg_and_border(victory_overlay_, 0x070A10U, engine_->effective_seat_color_hex(win_seat));
+    } else {
+        std::snprintf(wbuf, sizeof(wbuf), "DRAW\nMATCH");
+        set_bg_and_border(victory_overlay_, 0x070A10U, kGoldColor);
+    }
+    set_label_if_changed(victory_winner_lbl_, wbuf);
+    set_hidden(victory_overlay_, false);
+}
+
+void CommanderUi::refresh_theme_bg(uint64_t now_ms) {
+    if (theme_bg_obj_ == nullptr || engine_ == nullptr) return;
+    const auto& cfg = engine_->owner_config();
+    const auto& prof = engine_->seat_profile(editing_seat_);
+    const uint32_t root_bg = (cfg.theme.style == core::ThemeStyle::OledBlack) ? 0x000000U : kBgColor;
+    const lv_color_t want_bg = lv_color_hex(root_bg);
+    if (!lv_color_eq(lv_obj_get_style_bg_color(root_, 0), want_bg)) {
+        lv_obj_set_style_bg_color(root_, want_bg, 0);
+    }
+
+    const bool is_my_turn = (engine_->turn().active_seat == engine_->home_seat());
+    const bool is_proxy = (editing_seat_ != engine_->home_seat());
+    const uint8_t pstep = (cfg.theme.ambient_turn_pulse && is_my_turn)
+                              ? static_cast<uint8_t>((now_ms / 160ULL) & 0x0FU)
+                              : 0U;
+    const int16_t dlt = (cfg.theme.style == core::ThemeStyle::ChronoTickRing)
+                            ? engine_->seat_delta_preview(editing_seat_, now_ms)
+                            : 0;
+    const uint32_t accent = engine_->effective_seat_color_hex(editing_seat_);
+
+    if (theme_bg_spec_.style != cfg.theme.style ||
+        theme_bg_spec_.ambient_turn_pulse != cfg.theme.ambient_turn_pulse ||
+        theme_bg_spec_.is_my_turn != is_my_turn ||
+        theme_bg_spec_.is_proxy != is_proxy ||
+        theme_bg_spec_.mana_mask != prof.mana_mask ||
+        theme_bg_spec_.accent_hex != accent ||
+        theme_bg_spec_.delta_val != dlt ||
+        theme_bg_spec_.pulse_step != pstep) {
+        theme_bg_spec_.style = cfg.theme.style;
+        theme_bg_spec_.ambient_turn_pulse = cfg.theme.ambient_turn_pulse;
+        theme_bg_spec_.is_my_turn = is_my_turn;
+        theme_bg_spec_.is_proxy = is_proxy;
+        theme_bg_spec_.mana_mask = prof.mana_mask;
+        theme_bg_spec_.accent_hex = accent;
+        theme_bg_spec_.delta_val = dlt;
+        theme_bg_spec_.pulse_step = pstep;
+        lv_obj_invalidate(theme_bg_obj_);
+    }
+}
+
+void CommanderUi::refresh_ui(uint64_t now_ms) {
+    refresh_theme_bg(now_ms);
+    refresh_opponent_arcs(now_ms);
+    refresh_main_hub(now_ms);
+    refresh_subview(now_ms);
+    refresh_rng_overlay(now_ms);
+    refresh_victory_overlay(now_ms);
+
+    // Hide bottom dock whenever any modal drawer is open so dock pills never overlap
+    const bool hide_dock = (mode_ != ScreenMode::MainLife);
+    for (int i = 0; i < 3; ++i) {
+        set_hidden(dock_pills_[i], hide_dock);
+    }
+
+    if (!hide_dock) {
+        const lv_color_t c0 = lv_color_hex(kSurfaceColor);
+        for (int i = 0; i < 3; ++i) {
+            if (!lv_color_eq(lv_obj_get_style_bg_color(dock_pills_[i], 0), c0)) {
+                lv_obj_set_style_bg_color(dock_pills_[i], c0, 0);
+            }
+        }
+    }
+}
+
+void CommanderUi::update(uint64_t now_ms) {
+    if (engine_->is_resume_prompt_pending() && mode_ != ScreenMode::ResumeMatch) {
+        set_screen_mode(ScreenMode::ResumeMatch, now_ms);
+    } else if (!engine_->is_resume_prompt_pending() && mode_ == ScreenMode::ResumeMatch) {
+        set_screen_mode(ScreenMode::MainLife, now_ms);
+    }
+    handle_input(now_ms);
+
+    const uint16_t ep = engine_->game_epoch();
+    const uint8_t act_seat = engine_->turn().active_seat;
+    const auto& cfg = engine_->owner_config();
+    if (cfg.hw.rotation != last_rot_) {
+        last_rot_ = cfg.hw.rotation;
+        rotation_changed_ = true;
+        if (root_ != nullptr) lv_obj_invalidate(root_);
+    }
+    if (!is_dimmed_) {
+        set_backlight_if_changed(cfg.hw.dim.active_brightness_pct);
+    }
+
+    if (ep != last_turn_epoch_) {
+        last_turn_epoch_ = ep;
+        last_turn_seat_ = act_seat;
+    } else if (act_seat != last_turn_seat_) {
+        const uint8_t prev = last_turn_seat_;
+        last_turn_seat_ = act_seat;
+        if (ep != 0 && prev != engine_->home_seat() && act_seat == engine_->home_seat() &&
+            cfg.hw.turn_alert_haptic && cfg.hw.haptic_level != core::HapticLevel::Off) {
+            hal_->play_haptic(hal::HapticEffect::AlertDouble);
+        }
+    }
+
+    refresh_ui(now_ms);
+}
+
 } // namespace ui
