@@ -135,4 +135,55 @@ hal::BoardDiagSnapshot SdlBoardHal::diag_snapshot() const {
     d.min_free_internal_ram = 262144U;
     return d;
 }
+
+void SdlBoardHal::play_haptic(hal::HapticEffect effect) {
+    (void)effect;
+}
+
+void SdlBoardHal::apply_bezel_mask_argb(uint32_t* argb, uint16_t w, uint16_t h) const {
+    const float cx = (static_cast<float>(w) - 1.0f) * 0.5f;
+    const float cy = (static_cast<float>(h) - 1.0f) * 0.5f;
+    const float r_outer = static_cast<float>(std::min(w, h)) * 0.5f;
+    const float r_bezel = r_outer - 2.0f;
+
+    for (uint16_t y = 0; y < h; ++y) {
+        const float dy = static_cast<float>(y) - cy;
+        for (uint16_t x = 0; x < w; ++x) {
+            const float dx = static_cast<float>(x) - cx;
+            const float dist = std::sqrt(dx * dx + dy * dy);
+            if (dist > r_outer) {
+                argb[y * w + x] = 0xFF000000U;
+            } else if (dist > r_bezel) {
+                argb[y * w + x] = 0xFF334155U;
+            }
+        }
+    }
+}
+
+void SdlBoardHal::present_rgb565(const uint16_t* fb, uint16_t w, uint16_t h) {
+    if (headless_ || renderer_ == nullptr || texture_ == nullptr) {
+        return;
+    }
+    void* pixels = nullptr;
+    int pitch = 0;
+    if (SDL_LockTexture(texture_, nullptr, &pixels, &pitch) == 0) {
+        uint32_t* dst = static_cast<uint32_t*>(pixels);
+        const int stride = pitch / 4;
+        for (uint16_t y = 0; y < h; ++y) {
+            for (uint16_t x = 0; x < w; ++x) {
+                const uint16_t c = fb[y * w + x];
+                const uint32_t r = ((c >> 11) & 0x1FU) * 255U / 31U;
+                const uint32_t g = ((c >> 5) & 0x3FU) * 255U / 63U;
+                const uint32_t b = (c & 0x1FU) * 255U / 31U;
+                dst[y * stride + x] = 0xFF000000U | (r << 16) | (g << 8) | b;
+            }
+        }
+        apply_bezel_mask_argb(dst, w, h);
+        SDL_UnlockTexture(texture_);
+    }
+    SDL_RenderClear(renderer_);
+    SDL_RenderCopy(renderer_, texture_, nullptr, nullptr);
+    SDL_RenderPresent(renderer_);
+}
+
 } // namespace sim
