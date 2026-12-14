@@ -1,0 +1,14 @@
+dependencies:
+  lvgl/lvgl: "~9.2.2"
+  espressif/esp_lcd_st77916:
+    version: "^1.0.0"
+    rules:
+      - if: "target in [esp32s31, esp32s3]"
+  espressif/esp_lcd_gc9a01:
+    version: "^2.0.0"
+    rules:
+      - if: "target in [esp32s3, esp32c3]"
+  espressif/esp_lcd_touch_cst816s:
+    version: "^1.0.0"
+    rules:
+      - if: "target in [esp32s31, esp32s3, esp32c3]"
