@@ -180,4 +180,143 @@ inline uint32_t rotr(uint32_t x, uint32_t n) {
 }
 
 } // namespace
+
+size_t encode_wifi_ota_blob(const WifiOtaConfig& cfg, std::span<uint8_t> out_buf) {
+    if (out_buf.size() < kWifiOtaBlobSize) return 0;
+    std::fill_n(out_buf.data(), kWifiOtaBlobSize, uint8_t{0});
+
+    write_le32(out_buf.data() + 0, kWifiBlobMagic);
+    out_buf[4] = kWifiBlobVersion;
+    out_buf[5] = 0;
+
+    WifiOtaConfig clean{};
+    copy_fixed_cstr(cfg.ssid, clean.ssid, sizeof(clean.ssid));
+    copy_fixed_cstr(cfg.password, clean.password, sizeof(clean.password));
+    copy_fixed_cstr(cfg.manifest_url, clean.manifest_url, sizeof(clean.manifest_url));
+
+    std::memcpy(out_buf.data() + 6, clean.ssid, 33);
+    std::memcpy(out_buf.data() + 39, clean.password, 65);
+    std::memcpy(out_buf.data() + 104, clean.manifest_url, 192);
+
+    const uint16_t crc = calc_crc16_ccitt({out_buf.data(), kWifiOtaBlobSize - 2U});
+    write_le16(out_buf.data() + kWifiOtaBlobSize - 2U, crc);
+    return kWifiOtaBlobSize;
+}
+
+bool decode_wifi_ota_blob(std::span<const uint8_t> blob, WifiOtaConfig& out_cfg) {
+    if (blob.size() < kWifiOtaBlobSize) return false;
+    if (read_le32(blob.data()) != kWifiBlobMagic || blob[4] != kWifiBlobVersion) {
+        return false;
+    }
+    const uint16_t expected_crc = read_le16(blob.data() + kWifiOtaBlobSize - 2U);
+    const uint16_t actual_crc = calc_crc16_ccitt({blob.data(), kWifiOtaBlobSize - 2U});
+    if (expected_crc != actual_crc) {
+        return false;
+    }
+
+    WifiOtaConfig decoded{};
+    char s[33]{};
+    char p[65]{};
+    char u[192]{};
+    std::memcpy(s, blob.data() + 6, 33);
+    s[32] = '\0';
+    std::memcpy(p, blob.data() + 39, 65);
+    p[64] = '\0';
+    std::memcpy(u, blob.data() + 104, 192);
+    u[191] = '\0';
+
+    copy_fixed_cstr(s, decoded.ssid, sizeof(decoded.ssid));
+    copy_fixed_cstr(p, decoded.password, sizeof(decoded.password));
+    copy_fixed_cstr(u, decoded.manifest_url, sizeof(decoded.manifest_url));
+    out_cfg = decoded;
+    return true;
+}
+
+bool parse_ota_manifest_for_board(std::string_view json, std::string_view board_id, OtaManifestResult& out) {
+    out = OtaManifestResult{};
+    if (!extract_json_str(json, "version", out.version, sizeof(out.version))) {
+        return false;
+    }
+    (void)extract_json_str(json, "published_at", out.published_at, sizeof(out.published_at));
+
+    std::string_view targets_obj;
+    if (!extract_json_object_slice(json, "targets", targets_obj)) {
+        return false;
+    }
+    std::string_view board_obj;
+    if (board_id.empty() || !extract_json_object_slice(targets_obj, board_id, board_obj)) {
+        out.target_found = false;
+        return true;
+    }
+
+    out.target_found = true;
+    std::snprintf(out.target.board_id, sizeof(out.target.board_id), "%.*s",
+                  static_cast<int>(std::min<size_t>(board_id.size(), sizeof(out.target.board_id) - 1U)),
+                  board_id.data());
+    if (!extract_json_str(board_obj, "chip", out.target.chip, sizeof(out.target.chip))) return false;
+    if (!extract_json_str(board_obj, "isa", out.target.isa, sizeof(out.target.isa))) return false;
+    if (!extract_json_str(board_obj, "url", out.target.url, sizeof(out.target.url))) return false;
+    if (!extract_json_u32(board_obj, "size", out.target.size)) return false;
+    if (!extract_json_str(board_obj, "sha256", out.target.sha256, sizeof(out.target.sha256))) return false;
+
+    for (char& ch : out.target.sha256) {
+        if (ch >= 'A' && ch <= 'F') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return true;
+}
+
+bool evaluate_ota_manifest(const OtaManifestResult& manifest,
+                           const hal::BoardCapabilities& caps,
+                           std::string_view current_ver,
+                           OtaStatusSnapshot& out_status) {
+    out_status = OtaStatusSnapshot{};
+    std::snprintf(out_status.current_version, sizeof(out_status.current_version), "%.*s",
+                  static_cast<int>(std::min<size_t>(current_ver.size(), sizeof(out_status.current_version) - 1U)),
+                  current_ver.data());
+    std::snprintf(out_status.remote_version, sizeof(out_status.remote_version), "%s", manifest.version);
+
+    if (!manifest.target_found) {
+        out_status.status = OtaCheckStatus::BoardMismatch;
+        std::snprintf(out_status.message, sizeof(out_status.message), "Board missing in manifest");
+        return false;
+    }
+
+    const char* expect_board = caps.board_id ? caps.board_id : "";
+    const char* expect_chip = caps.chip_name ? caps.chip_name : "";
+    const char* expect_isa = caps.isa_name ? caps.isa_name : "";
+
+    if (std::strcmp(manifest.target.board_id, expect_board) != 0 ||
+        std::strcmp(manifest.target.chip, expect_chip) != 0 ||
+        std::strcmp(manifest.target.isa, expect_isa) != 0) {
+        out_status.status = OtaCheckStatus::BoardMismatch;
+        std::snprintf(out_status.message, sizeof(out_status.message), "Chip/ISA mismatch");
+        return false;
+    }
+
+    if (manifest.target.url[0] == '\0' || manifest.target.size == 0 ||
+        !is_valid_sha256_hex(manifest.target.sha256)) {
+        out_status.status = OtaCheckStatus::Error;
+        std::snprintf(out_status.message, sizeof(out_status.message), "Invalid manifest metadata");
+        return false;
+    }
+
+    SemVer cand{};
+    if (!parse_semver(manifest.version, cand)) {
+        out_status.status = OtaCheckStatus::Error;
+        std::snprintf(out_status.message, sizeof(out_status.message), "Invalid remote version");
+        return false;
+    }
+
+    if (!is_newer_semver(current_ver, manifest.version)) {
+        out_status.status = OtaCheckStatus::UpToDate;
+        std::snprintf(out_status.message, sizeof(out_status.message), "Up to date");
+        return true;
+    }
+
+    out_status.status = OtaCheckStatus::UpdateAvailable;
+    out_status.pending_target = manifest.target;
+    std::snprintf(out_status.message, sizeof(out_status.message), "Update available");
+    return true;
+}
+
 } // namespace core
