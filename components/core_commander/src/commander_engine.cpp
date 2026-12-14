@@ -656,4 +656,104 @@ void CommanderEngine::cycle_day_night(uint64_t now_ms) {
                               : (day_night_.state == DayNight::Day ? DayNight::Night : DayNight::Day);
     set_day_night(next, now_ms);
 }
+
+void CommanderEngine::set_day_night(DayNight state, uint64_t now_ms) {
+    if (day_night_.state == state) {
+        return;
+    }
+    ensure_active_epoch();
+    const DayNight prev = day_night_.state;
+    day_night_.state = state;
+    day_night_.stamp = next_stamp(day_night_.stamp);
+    if (event_log_ != nullptr) {
+        event_log_->record_discrete(LogEventKind::DayNightChange, kNoSeat, 0,
+                                    static_cast<int16_t>(prev), static_cast<int16_t>(state), now_ms);
+    }
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::pass_turn(uint64_t now_ms) {
+    ensure_active_epoch();
+    if (event_log_ != nullptr) {
+        event_log_->flush_all(now_ms);
+    }
+    const uint8_t prev_seat = turn_.active_seat;
+    const uint16_t ended_sec = live_turn_elapsed_sec(now_ms);
+
+    const uint8_t count = std::clamp(table_cfg_.seat_count, kMinSeats, kMaxSeats);
+    uint8_t next = static_cast<uint8_t>((turn_.active_seat + 1U) % count);
+    // Skip KO'd seats if at least one living seat remains
+    for (uint8_t tries = 0; tries < count; ++tries) {
+        if (!counters_[next].is_ko) {
+            break;
+        }
+        next = static_cast<uint8_t>((next + 1U) % count);
+    }
+    turn_.active_seat = next;
+    turn_.base_elapsed_sec = 0;
+    turn_.is_paused = false;
+    turn_.stamp = next_stamp(turn_.stamp);
+    local_turn_anchor_ms_ = now_ms;
+
+    // Auto-reset Storm count on Pass Turn
+    for (uint8_t i = 0; i < kMaxGestures; ++i) {
+        if (gestures_[i].active && gestures_[i].kind == FieldKind::Storm) {
+            gestures_[i].active = false;
+        }
+    }
+    if (storm_.count != 0) {
+        storm_.count = 0;
+        storm_.stamp = next_stamp(storm_.stamp);
+    }
+
+    if (event_log_ != nullptr) {
+        event_log_->record_discrete(LogEventKind::TurnPass, turn_.active_seat, prev_seat,
+                                    static_cast<int16_t>(std::min<uint16_t>(ended_sec, 32767U)),
+                                    static_cast<int16_t>(turn_.active_seat), now_ms);
+    }
+    checkpoint_dirty_ = true;
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::toggle_pause_clock(uint64_t now_ms) {
+    ensure_active_epoch();
+    if (!turn_.is_paused) {
+        turn_.base_elapsed_sec = live_turn_elapsed_sec(now_ms);
+        turn_.is_paused = true;
+    } else {
+        local_turn_anchor_ms_ = now_ms;
+        turn_.is_paused = false;
+    }
+    turn_.stamp = next_stamp(turn_.stamp);
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::pick_random_first_player(uint32_t entropy, uint64_t now_ms, uint8_t actor_seat) {
+    ensure_active_epoch();
+    const uint8_t resolved_actor = (actor_seat < kMaxSeats) ? actor_seat : home_seat_;
+    const uint8_t count = std::clamp(table_cfg_.seat_count, kMinSeats, kMaxSeats);
+    const uint32_t mixed = entropy ^ static_cast<uint32_t>(now_ms * 2654435761UL) ^ node_id_ ^
+                           (static_cast<uint32_t>(stamp_seq(turn_.stamp) + 1U) * 0x9E3779B9U);
+    const uint8_t prev_seat = turn_.active_seat;
+    turn_.active_seat = static_cast<uint8_t>(mixed % count);
+    turn_.base_elapsed_sec = 0;
+    turn_.is_paused = false;
+    turn_.picker_nonce = static_cast<uint8_t>((turn_.picker_nonce + 1U) & 0x1FU);
+    if (turn_.picker_nonce == 0) {
+        turn_.picker_nonce = 1;
+    }
+    turn_.stamp = next_stamp(turn_.stamp);
+    local_turn_anchor_ms_ = now_ms;
+
+    rng_.actor_seat = resolved_actor;
+    rng_.kind = RngKind::FirstPlayer;
+    rng_.result = turn_.active_seat;
+    rng_.stamp = next_stamp(rng_.stamp);
+
+    if (event_log_ != nullptr) {
+        event_log_->record_discrete(LogEventKind::FirstPlayer, turn_.active_seat, resolved_actor,
+                                    static_cast<int16_t>(prev_seat), static_cast<int16_t>(turn_.active_seat), now_ms);
+    }
+    dirty_sync_ = true;
+}
 } // namespace core
