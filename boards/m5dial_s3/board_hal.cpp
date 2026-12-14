@@ -80,5 +80,129 @@ public:
         caps_.has_haptics = true; // LEDC piezo buzzer fallback
         caps_.has_battery_monitor = false;
     }
+
+    void init_peripherals() {
+        if (inited_) return;
+        inited_ = true;
+
+        // Latch battery power hold HIGH immediately on boot
+        gpio_set_direction(kPowerHoldPin, GPIO_MODE_OUTPUT);
+        gpio_set_level(kPowerHoldPin, 1);
+
+        gpio_config_t btn_cfg{};
+        btn_cfg.pin_bit_mask = (1ULL << kBezelBtnPin);
+        btn_cfg.mode = GPIO_MODE_INPUT;
+        btn_cfg.pull_up_en = GPIO_PULLUP_ENABLE;
+        gpio_config(&btn_cfg);
+
+        gpio_config_t rot_cfg{};
+        rot_cfg.pin_bit_mask = (1ULL << kRotAPin) | (1ULL << kRotBPin);
+        rot_cfg.mode = GPIO_MODE_INPUT;
+        rot_cfg.pull_up_en = GPIO_PULLUP_ENABLE;
+        rot_cfg.intr_type = GPIO_INTR_ANYEDGE;
+        gpio_config(&rot_cfg);
+        g_prev_ab = static_cast<uint8_t>(((gpio_get_level(kRotAPin) & 1) << 1) | (gpio_get_level(kRotBPin) & 1));
+        (void)gpio_install_isr_service(0);
+        gpio_isr_handler_add(kRotAPin, quad_isr, nullptr);
+        gpio_isr_handler_add(kRotBPin, quad_isr, nullptr);
+
+        // LEDC piezo buzzer for tactile click feedback
+        ledc_timer_config_t tcfg{};
+        tcfg.speed_mode = LEDC_LOW_SPEED_MODE;
+        tcfg.duty_resolution = LEDC_TIMER_10_BIT;
+        tcfg.timer_num = LEDC_TIMER_0;
+        tcfg.freq_hz = 2400;
+        tcfg.clk_cfg = LEDC_AUTO_CLK;
+        (void)ledc_timer_config(&tcfg);
+
+        ledc_channel_config_t ccfg{};
+        ccfg.gpio_num = kBuzzerPin;
+        ccfg.speed_mode = LEDC_LOW_SPEED_MODE;
+        ccfg.channel = LEDC_CHANNEL_0;
+        ccfg.timer_sel = LEDC_TIMER_0;
+        ccfg.duty = 0;
+        (void)ledc_channel_config(&ccfg);
+
+        i2c_master_bus_config_t bus_cfg{};
+        bus_cfg.i2c_port = I2C_NUM_0;
+        bus_cfg.sda_io_num = kI2cSda;
+        bus_cfg.scl_io_num = kI2cScl;
+        bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
+        bus_cfg.glitch_ignore_cnt = 7;
+        bus_cfg.flags.enable_internal_pullup = true;
+        i2c_master_bus_handle_t bus = nullptr;
+        if (i2c_new_master_bus(&bus_cfg, &bus) == ESP_OK && bus != nullptr) {
+            i2c_device_config_t dev_cfg{};
+            dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+            dev_cfg.device_address = kFt3267Addr;
+            dev_cfg.scl_speed_hz = 400000;
+            (void)i2c_master_bus_add_device(bus, &dev_cfg, &g_touch_dev);
+        }
+    }
+
+    const hal::BoardCapabilities& capabilities() const override { return caps_; }
+
+    hal::InputSnapshot poll_input() override {
+        init_peripherals();
+        hal::InputSnapshot snap{};
+        const int32_t raw = g_quad_delta.exchange(0, std::memory_order_relaxed);
+        detent_accum_ += raw;
+        snap.encoder_delta = static_cast<int16_t>(detent_accum_ / 2);
+        detent_accum_ %= 2;
+        snap.button_pressed = (gpio_get_level(kBezelBtnPin) == 0);
+
+        if (g_touch_dev != nullptr) {
+            uint8_t reg = 0x02;
+            uint8_t data[5]{};
+            if (i2c_master_transmit_receive(g_touch_dev, &reg, 1, data, sizeof(data), 10) == ESP_OK &&
+                (data[0] & 0x0FU) > 0) {
+                snap.touch_pressed = true;
+                snap.touch_x = static_cast<uint16_t>(((data[1] & 0x0FU) << 8) | data[2]);
+                snap.touch_y = static_cast<uint16_t>(((data[3] & 0x0FU) << 8) | data[4]);
+            }
+        }
+        return snap;
+    }
+
+    void play_haptic(hal::HapticEffect effect) override {
+        const uint32_t freq = (effect == hal::HapticEffect::AlertDouble) ? 1800U : 2800U;
+        (void)ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0, freq);
+        (void)ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 128);
+        (void)ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+        (void)ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
+        (void)ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    }
+
+    uint8_t battery_percent() const override { return 100; }
+    bool is_charging() const override { return false; }
+    void set_backlight(uint8_t pct) override { gpio_set_level(kLcdBl, pct > 0 ? 1 : 0); }
+
+private:
+    hal::BoardCapabilities caps_{};
+    bool inited_{false};
+    int32_t detent_accum_{0};
+};
+
+class EspNvsStore final : public hal::INvsStore {
+public:
+    bool load_pod_pin(uint16_t& out_pin) override {
+        nvs_handle_t h = 0;
+        if (nvs_open("cmd_pod", NVS_READONLY, &h) != ESP_OK) return false;
+        uint16_t val = 0;
+        const esp_err_t err = nvs_get_u16(h, "pod_pin", &val);
+        nvs_close(h);
+        if (err != ESP_OK || val > 9999U) return false;
+        out_pin = val;
+        return true;
+    }
+
+    bool save_pod_pin(uint16_t pin) override {
+        nvs_handle_t h = 0;
+        if (nvs_open("cmd_pod", NVS_READWRITE, &h) != ESP_OK) return false;
+        const esp_err_t err = nvs_set_u16(h, "pod_pin", static_cast<uint16_t>(pin % 10000U));
+        if (err == ESP_OK) (void)nvs_commit(h);
+        nvs_close(h);
+        return err == ESP_OK;
+    }
 } // namespace
 } // namespace hal
