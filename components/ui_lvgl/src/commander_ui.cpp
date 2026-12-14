@@ -1245,4 +1245,94 @@ void CommanderUi::handle_subview_button_press(int32_t x, int32_t y, uint64_t now
             break;
     }
 }
+
+void CommanderUi::handle_touch_tap(int32_t x, int32_t y, uint64_t now_ms) {
+    last_activity_ms_ = now_ms;
+
+    // Dock is hidden while modals are active so touch goes straight to modal/backdrop
+    if (mode_ != ScreenMode::MainLife) {
+        handle_subview_button_press(x, y, now_ms);
+        return;
+    }
+
+    if (point_in_obj(ko_confirm_btn_, x, y)) {
+        trigger_lethal_confirm(now_ms);
+        return;
+    }
+    if (point_in_obj(ko_alive_btn_, x, y)) {
+        trigger_lethal_still_alive(now_ms);
+        return;
+    }
+    if (point_in_obj(proxy_ko_btn_, x, y)) {
+        const bool was_ko = engine_->is_seat_ko(editing_seat_);
+        engine_->set_seat_ko(editing_seat_, !was_ko, !was_ko, now_ms);
+        emit_haptic(hal::HapticEffect::AlertDouble);
+        return;
+    }
+    if (point_in_obj(alert_pill_, x, y) && alert_is_mismatch_) {
+        emit_haptic(hal::HapticEffect::TickLight);
+        set_screen_mode(ScreenMode::OtaUpdate, now_ms);
+        return;
+    }
+
+    const float dx = static_cast<float>(x - cx_);
+    const float dy = static_cast<float>(y - cy_);
+    const float r_pct = (std::sqrt(dx * dx + dy * dy) * 200.0f) / static_cast<float>(dia_);
+    const float clock_deg = xy_to_clock_deg(cx_, cy_, x, y);
+
+    const int dock = dock_pill_at_polar(r_pct, clock_deg);
+    if (dock == 0) {
+        set_screen_mode(ScreenMode::Counters, now_ms);
+        return;
+    }
+    if (dock == 1) {
+        set_screen_mode(ScreenMode::TurnDice, now_ms);
+        return;
+    }
+    if (dock == 2) {
+        set_screen_mode(ScreenMode::PodQr, now_ms);
+        return;
+    }
+
+    const int opp = opponent_at_polar(r_pct, clock_deg);
+    if (opp >= 0) {
+        cmdr_src_seat_ = opp_seats_[opp];
+        cmdr_partner_slot_ = false;
+        hal_->play_haptic(hal::HapticEffect::TickLight);
+        set_screen_mode(ScreenMode::CmdrDamage, now_ms);
+        return;
+    }
+
+    if (r_pct < 62.0f) {
+        if (!hal_->capabilities().has_rotary_encoder) {
+            const int16_t step = (x < cx_) ? -1 : 1;
+            apply_rotary_steps(step, now_ms);
+        } else if (editing_seat_ != engine_->home_seat()) {
+            editing_seat_ = engine_->home_seat();
+            sync_focus_hint();
+            emit_haptic(hal::HapticEffect::TickLight);
+        }
+    }
+}
+
+void CommanderUi::handle_touch_long_press(int32_t x, int32_t y, uint64_t now_ms) {
+    last_activity_ms_ = now_ms;
+    const float dx = static_cast<float>(x - cx_);
+    const float dy = static_cast<float>(y - cy_);
+    const float r_pct = (std::sqrt(dx * dx + dy * dy) * 200.0f) / static_cast<float>(dia_);
+    const float clock_deg = xy_to_clock_deg(cx_, cy_, x, y);
+
+    if (mode_ == ScreenMode::MainLife) {
+        const int opp = opponent_at_polar(r_pct, clock_deg);
+        if (opp >= 0) {
+            editing_seat_ = opp_seats_[opp];
+            sync_focus_hint();
+            emit_haptic(hal::HapticEffect::CommitBump);
+        } else if (r_pct < 62.0f && editing_seat_ != engine_->home_seat()) {
+            editing_seat_ = engine_->home_seat();
+            sync_focus_hint();
+            emit_haptic(hal::HapticEffect::TickLight);
+        }
+    }
+}
 } // namespace ui
