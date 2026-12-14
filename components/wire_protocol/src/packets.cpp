@@ -148,4 +148,106 @@ size_t encode_state_sync(const core::StateSnapshot& snap, std::span<uint8_t> out
     w.write_u16(crc);
     return w.ok() ? w.position() : 0;
 }
+
+bool decode_state_sync(std::span<const uint8_t> pkt, core::StateSnapshot& out_snap) {
+    ByteReader r(pkt);
+    uint8_t flags = 0;
+    uint8_t focus_hint = 0;
+    if (!verify_crc_and_header(pkt, kStateSyncPacketSize, PacketType::StateSync, r, flags,
+                               out_snap.pod_id, out_snap.game_epoch, out_snap.sender_node_id,
+                               out_snap.writer_slot, focus_hint)) {
+        return false;
+    }
+    out_snap.sender_is_host = (flags & 0x01U) != 0U;
+    out_snap.writer_slot &= 0x07U;
+    out_snap.focus_seat = static_cast<uint8_t>((focus_hint >> 4) & 0x0FU);
+    const uint8_t focus_field_raw = static_cast<uint8_t>(
+        (focus_hint & 0x0FU) | ((flags & 0x02U) ? 0x10U : 0x00U));
+    out_snap.focus_field = static_cast<core::FieldKind>(focus_field_raw);
+
+    const uint16_t cfg_turn_packed = r.read_u16();
+    out_snap.table_cfg.seat_count = std::clamp<uint8_t>(
+        static_cast<uint8_t>((cfg_turn_packed & 0x07U) + core::kMinSeats),
+        core::kMinSeats, core::kMaxSeats);
+    out_snap.table_cfg.starting_life = core::code_to_starting_life(
+        static_cast<uint8_t>((cfg_turn_packed >> 3) & 0x03U));
+    out_snap.seat_presence_mask = static_cast<uint8_t>((cfg_turn_packed >> 5) & 0x3FU);
+    out_snap.turn.is_paused = ((cfg_turn_packed >> 11) & 0x01U) != 0U;
+    out_snap.turn.active_seat = static_cast<uint8_t>((cfg_turn_packed >> 12) & 0x07U);
+    if (out_snap.turn.active_seat >= core::kMaxSeats) {
+        out_snap.turn.active_seat = 0;
+    }
+    out_snap.table_cfg.stamp = r.read_u16();
+
+    const uint8_t monarch_init_packed = r.read_u8();
+    const uint8_t m_nib = static_cast<uint8_t>(monarch_init_packed & 0x0FU);
+    const uint8_t i_nib = static_cast<uint8_t>((monarch_init_packed >> 4) & 0x0FU);
+    out_snap.monarch.seat = (m_nib < core::kMaxSeats) ? m_nib : core::kNoSeat;
+    out_snap.initiative.seat = (i_nib < core::kMaxSeats) ? i_nib : core::kNoSeat;
+    out_snap.monarch.stamp = r.read_u16();
+    out_snap.initiative.stamp = r.read_u16();
+    out_snap.turn.base_elapsed_sec = r.read_u16();
+    out_snap.turn.stamp = r.read_u16();
+    out_snap.live_turn_elapsed_sec = r.read_u16();
+
+    const uint8_t env_packed = r.read_u8();
+    out_snap.storm.count = static_cast<uint8_t>(env_packed & 0x3FU);
+    const uint8_t dn_raw = static_cast<uint8_t>((env_packed >> 6) & 0x03U);
+    out_snap.day_night.state = (dn_raw <= static_cast<uint8_t>(core::DayNight::Night))
+                                   ? static_cast<core::DayNight>(dn_raw)
+                                   : core::DayNight::None;
+    out_snap.storm.stamp = r.read_u16();
+    out_snap.day_night.stamp = r.read_u16();
+
+    const uint16_t rng_packed = r.read_u16();
+    out_snap.rng.actor_seat = static_cast<uint8_t>(rng_packed & 0x07U);
+    if (out_snap.rng.actor_seat >= core::kMaxSeats) {
+        out_snap.rng.actor_seat = 0;
+    }
+    const uint8_t rk_raw = static_cast<uint8_t>((rng_packed >> 3) & 0x07U);
+    out_snap.rng.kind = (rk_raw <= static_cast<uint8_t>(core::RngKind::FirstPlayer))
+                            ? static_cast<core::RngKind>(rk_raw)
+                            : core::RngKind::None;
+    out_snap.rng.result = static_cast<uint8_t>((rng_packed >> 6) & 0x1FU);
+    out_snap.turn.picker_nonce = static_cast<uint8_t>((rng_packed >> 11) & 0x1FU);
+    out_snap.rng.stamp = r.read_u16();
+
+    for (uint8_t s = 0; s < core::kMaxSeats; ++s) {
+        out_snap.life[s].value = r.read_i16();
+        out_snap.life[s].stamp = r.read_u16();
+    }
+
+    for (uint8_t s = 0; s < core::kMaxSeats; ++s) {
+        uint64_t packed = 0;
+        for (int b = 0; b < 5; ++b) {
+            packed |= static_cast<uint64_t>(r.read_u8()) << (b * 8);
+        }
+        auto& c = out_snap.counters[s];
+        c.tax_primary_steps = static_cast<uint8_t>(packed & 0x0FU);
+        c.tax_partner_steps = static_cast<uint8_t>((packed >> 4) & 0x0FU);
+        c.poison = static_cast<uint8_t>((packed >> 8) & 0x1FU);
+        c.auto_cmdr_life_sub = ((packed >> 13) & 0x01U) != 0U;
+        c.has_partner = ((packed >> 14) & 0x01U) != 0U;
+        c.citys_blessing = ((packed >> 15) & 0x01U) != 0U;
+        c.energy = static_cast<uint8_t>((packed >> 16) & 0x7FU);
+        c.rad = static_cast<uint8_t>((packed >> 23) & 0x1FU);
+        c.experience = static_cast<uint8_t>((packed >> 28) & 0x3FU);
+        const uint8_t rs = static_cast<uint8_t>((packed >> 34) & 0x1FU);
+        c.ring_tier = (rs <= 24U) ? static_cast<uint8_t>(rs / 5U) : 0U;
+        c.speed = (rs <= 24U) ? static_cast<uint8_t>(rs % 5U) : 0U;
+        c.is_ko = ((packed >> 39) & 0x01U) != 0U;
+        c.stamp = r.read_u16();
+    }
+
+    for (uint8_t t = 0; t < core::kMaxSeats; ++t) {
+        for (uint8_t src = 0; src < core::kMaxSeats; ++src) {
+            out_snap.cmd_dmg[t][src].primary = r.read_u8();
+            out_snap.cmd_dmg[t][src].partner = r.read_u8();
+            out_snap.cmd_dmg[t][src].stamp = r.read_u16();
+        }
+    }
+
+    (void)r.read_u16(); // CRC already verified
+    return r.ok() && r.position() == kStateSyncPacketSize;
+}
 } // namespace wire
