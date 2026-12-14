@@ -557,6 +557,99 @@ function renderLogFilters(){
   cf.replaceChildren();
   CATS.forEach(([val,lbl])=>cf.appendChild(mb('pill sm'+(logCatFilter===val?' on':''),lbl,()=>{logCatFilter=val;renderLogFilters();renderLogList();})));
 }
+function renderLogList(){
+  const list=$('logList');
+  list.replaceChildren();
+  const rows=getFilteredLogs();
+  $('logCountLbl').textContent=logs.length?`Showing ${rows.length} of ${logs.length} events`:'No events recorded yet';
+  if(!rows.length){
+    const empty=document.createElement('div');
+    empty.style.color='var(--mut)';
+    empty.style.padding='8px 2px';
+    empty.textContent=logs.length?'No matching events':'Waiting for match events...';
+    list.appendChild(empty);
+    return;
+  }
+  const tpl=$('tplLogRow').content;
+  const frag=document.createDocumentFragment();
+  rows.forEach(({e,info})=>{
+    const row=tpl.cloneNode(true);
+    const ab=row.querySelector('.actor');
+    ab.textContent=info.actorTag;
+    ab.style.color=sCol(e.actor);
+    if(info.hasTgt){
+      row.querySelector('.arr').classList.remove('hide');
+      const tb=row.querySelector('.tgt');
+      tb.classList.remove('hide');
+      tb.textContent=info.tgtTag;
+      tb.style.color=sCol(e.target);
+    }
+    const ic=row.querySelector('.lic');
+    const u=ic.querySelector('use');if(u)u.setAttribute('href','#'+info.icon);else ic.appendChild(mkUse(info.icon));
+    row.querySelector('.ltxt').textContent=info.txt;
+    if(info.delta){
+      const dp=row.querySelector('.dpill');
+      dp.classList.remove('hide');
+      dp.classList.add(info.dcls);
+      dp.textContent=info.delta;
+    }
+    row.querySelector('.ltime').textContent=fmtClk(e.t||0);
+    frag.appendChild(row);
+  });
+  list.appendChild(frag);
+}
+async function copyFilteredLog(){
+  const txt=getFilteredLogs().map(x=>x.info.plain).join('\n')||'No events recorded yet';
+  let ok=false;
+  try{
+    if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(txt);ok=true;}
+  }catch(_){}
+  if(!ok){
+    try{
+      const ta=ce('textarea','',txt);ta.style.position='fixed';ta.style.opacity='0';
+      document.body.appendChild(ta);ta.select();
+      ok=Boolean(document.execCommand&&document.execCommand('copy'));
+      document.body.removeChild(ta);
+    }catch(_){}
+  }
+  $('copyLogTxt').textContent=ok?'Copied':'Copy Log';
+  if(ok)setTimeout(()=>{$('copyLogTxt').textContent='Copy Log';},1400);
+}
+function renderGuestBox(){
+  const gb=$('guestBox');
+  if(!st||editGuest<0||editGuest>=st.seats.length||st.seats[editGuest].owner!==0){
+    gb.classList.add('hide');gb.replaceChildren();return;
+  }
+  gb.classList.remove('hide');gb.replaceChildren();
+  const h=ce('div','row jb'),g=ce('div','grid2'),mf=ce('div','fld'),cf=ce('div','fld'),row=ce('div','row');
+  h.append(ce('b','',`Customize Guest · Seat ${editGuest+1}`),mb('pill sm','Close',()=>{editGuest=-1;renderGuestBox();}));
+  mf.append(ce('span','lbl','Mana Colors'),mkMana(guestDraft.mana,nm=>{guestDraft.mana=nm;renderGuestBox();}));
+  g.append(mkIn('Nickname (12)',guestDraft.name,12,v=>{guestDraft.name=v;}),mkIn('Arc Tag (4)',guestDraft.tag,4,v=>{guestDraft.tag=v.toUpperCase();}),mkIn('Deck Name (16)',guestDraft.deck,16,v=>{guestDraft.deck=v;}),mf);
+  cf.append(ce('span','lbl','Seat Color'),mkSwatches(guestDraft.color,c=>{guestDraft.color=c;renderGuestBox();},true));
+  row.style.justifyContent='flex-end';
+  row.appendChild(mb('pill pri','Apply Guest',()=>{send({op:'guest_profile',seat:editGuest,name:guestDraft.name,tag:guestDraft.tag,color:guestDraft.color,deck:guestDraft.deck,mana:guestDraft.mana});editGuest=-1;renderGuestBox();}));
+  gb.append(h,g,cf,row);
+}
+
+const pinQ=()=>activePin?('?pin='+encodeURIComponent(activePin)):'';
+async function openOwnerSetup(){
+  setTab('own');ownMsg='Loading...';renderOwner();
+  const q=pinQ();
+  try{
+    const [ro,rd,rw,rs,dg]=await Promise.all([fetch(`/api/owner${q}`),fetch('/api/device-info').catch(()=>0),fetch(`/api/wifi${q}`).catch(()=>0),fetch(`/api/ota/status${q}`).catch(()=>0),fetch(`/api/diag${q}`).catch(()=>0)]);
+    if(!ro.ok)throw 0;
+    ownerCfg=await ro.json();
+    if(rd&&rd.ok)devInfo=await rd.json();
+    if(rw&&rw.ok)wifiCfg=await rw.json();
+    if(rs&&rs.ok)otaSt=await rs.json();
+    if(dg&&dg.ok)diagSt=await dg.json();
+    ownMsg='';
+  }catch(_){ownMsg='Load failed';}
+  renderOwner();
+}
+async function refreshDiag(){try{const r=await fetch(`/api/diag${pinQ()}`);if(r.ok){diagSt=await r.json();renderOwner();}}catch(_){}}
+async function bumpAdcTrim(d){if(!ownerCfg)return;ownerCfg.hw.adc_trim=Math.max(-300,Math.min(300,(ownerCfg.hw.adc_trim||0)+d));await saveOwnerSetup();await refreshDiag();}
+
 </script>
 </body>
 </html>
