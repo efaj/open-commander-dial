@@ -336,6 +336,123 @@ function loadLogs(pod,ep){
     }
   }catch(_){}
 }
+function syncEpochPod(pod,ep){
+  if(pod===null||pod===undefined||!ep)return;
+  if(storagePod===pod&&logEp===ep)return;
+  clearOldEpochs(pod,ep);
+  if(storagePod===null&&logEp===ep){
+    storagePod=pod;
+    loadLogs(pod,ep);
+    saveLogs(pod,ep);
+    return;
+  }
+  logs=[];seenIds.clear();lastLogId=0;
+  storagePod=pod;logEp=ep;
+  loadLogs(pod,ep);
+  try{sessionStorage.setItem(epKey(pod),String(ep));}catch(_){}
+}
+function pushLogEntry(e,skipSave){
+  if(!e||!e.id||seenIds.has(e.id))return false;
+  seenIds.add(e.id);
+  if(e.id>lastLogId)lastLogId=e.id;
+  if(!logs.length||e.id>=logs[logs.length-1].id)logs.push(e);
+  else{logs.push(e);logs.sort((a,b)=>a.id-b.id);}
+  while(logs.length>2000){const drop=logs.shift();if(drop)seenIds.delete(drop.id);}
+  if(!skipSave&&storagePod!==null&&logEp)saveLogs(storagePod,logEp);
+  return true;
+}
+async function fetchLogs(){
+  const p=activePin?('&pin='+encodeURIComponent(activePin)):'';
+  let added=false;
+  for(let page=0;page<12;page++){
+    const r=await fetch(`/api/log?since=${lastLogId}&limit=32${p}`);
+    if(!r.ok)break;
+    const d=await r.json();
+    const ep=d.epoch||logEp||(st&&st.epoch)||1;
+    const pod=(st&&st.pod_id!==undefined)?st.pod_id:storagePod;
+    if(pod!==null){if(ep!==logEp)syncEpochPod(pod,ep);}
+    else if(ep!==logEp){logs=[];seenIds.clear();lastLogId=0;logEp=ep;}
+    (d.entries||[]).forEach(x=>{if(pushLogEntry(x,true))added=true;});
+    if(!d.has_more)break;
+  }
+  if(added)saveLogs(storagePod,logEp);
+  if(tab==='log')renderLogList();
+}
+function connect(){
+  const proto=location.protocol==='https:'?'wss':'ws';
+  const url=`${proto}://${location.host}/ws${activePin?('?pin='+encodeURIComponent(activePin)):''}`;
+  ws=new WebSocket(url);
+  ws.onopen=()=>{
+    $('connDot').textContent='Live';
+    $('connDot').style.color='#22c55e';
+    fetchLogs().catch(()=>{});
+    const p=activePin?('?pin='+encodeURIComponent(activePin)):'';
+    fetch(`/api/owner${p}`).then(r=>r.ok?r.json():null).then(d=>{if(d&&Array.isArray(d.decks)){ownerCfg=d;if(tab==='pod')render();}}).catch(()=>{});
+  };
+  ws.onclose=(ev)=>{
+    $('connDot').textContent=ev.code===4003?'Invalid PIN':'Offline';
+    $('connDot').style.color='#ef4444';
+    if(ev.code===4003){const p=prompt('Enter 4-digit Table PIN:');if(p!==null)activePin=p.trim();}
+    setTimeout(connect,1200);
+  };
+  ws.onmessage=(ev)=>{
+    const msg=JSON.parse(ev.data);
+    if(msg.op==='log'){
+      const ep=msg.epoch||logEp||(st&&st.epoch)||1;
+      const pod=(st&&st.pod_id!==undefined)?st.pod_id:storagePod;
+      if(pod!==null){if(ep!==logEp)syncEpochPod(pod,ep);}
+      else if(ep!==logEp){logs=[];seenIds.clear();lastLogId=0;logEp=ep;}
+      pushLogEntry(msg,false);
+      if(tab==='log')renderLogList();
+      return;
+    }
+    if(!msg.seats)return;
+    const prev=st;
+    st=msg;
+    if(mySeat>=st.seats.length)mySeat=0;
+    const needFetch=(st.epoch!==logEp);
+    if(st.epoch!==logEp||storagePod!==st.pod_id){
+      syncEpochPod(st.pod_id,st.epoch);
+      if(needFetch)fetchLogs().catch(()=>{});
+    }
+    if(!prev||prev.epoch!==st.epoch||prev.turn.stamp!==st.turn.stamp||prev.turn.paused!==st.turn.paused){
+      clkAnchor=performance.now()-Math.max(0,(st.turn.live_sec-st.turn.base_sec)*1000);
+    }else if(!st.turn.paused&&Math.abs(liveClk()-st.turn.live_sec)>2){
+      clkAnchor=performance.now()-Math.max(0,(st.turn.live_sec-st.turn.base_sec)*1000);
+    }
+    render();
+  };
+}
+function send(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o));}
+function bumpLife(d){
+  if(!st)return;
+  const now=performance.now();
+  const cur=st.seats[mySeat].life;
+  if(gAnchor===null||(now-gAt)>750){gAnchor=cur;gDelta=0;}
+  gDelta+=d;gAt=now;
+  const target=Math.max(-999,Math.min(999,gAnchor+gDelta));
+  gDelta=target-gAnchor;
+  if(now-dAt>4000)dPrev=0;
+  dPrev+=d;dAt=now;
+  st.seats[mySeat].life=target;
+  render();
+  send({op:'set',seat:mySeat,field:'life',sub:0,val:target});
+}
+function bumpCmd(src,d){
+  const s=st.seats[mySeat];
+  const cur=cmdPrt?s.cmd_p[src]:s.cmd[src];
+  const nxt=Math.max(0,Math.min(255,cur+d));
+  if(nxt!==cur)send({op:'set',seat:mySeat,field:cmdPrt?'cmd_p':'cmd',sub:src,val:nxt});
+}
+function bumpCtr(field,d,maxv){
+  const cur=field==='storm'?st.storm:st.seats[mySeat][field];
+  const nxt=Math.max(0,Math.min(maxv,cur+d));
+  if(nxt!==cur)send({op:'set',seat:mySeat,field:field,sub:0,val:nxt});
+}
+function sendTurn(act){send({op:'turn',act});}
+function sendRng(kind){send({op:'rng',seat:mySeat,kind});}
+function sendReset(seats,life){send({op:'reset',seats:seats||(st?st.seats.length:4),life:life||40});}
+function changePin(){const p=prompt('4-digit Table PIN (0000=Public):',activePin||'0000');if(p!==null){activePin=p.trim();if(ws)ws.close();}}
 </script>
 </body>
 </html>
