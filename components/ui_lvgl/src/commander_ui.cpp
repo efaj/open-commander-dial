@@ -549,4 +549,145 @@ void CommanderUi::build_subview_modal_widgets() {
     lv_obj_align(diag_lbl_, LV_ALIGN_CENTER, 0, -px_from_pct(dia_, 9.5f));
     lv_obj_add_flag(diag_lbl_, LV_OBJ_FLAG_HIDDEN);
 }
+
+void CommanderUi::build_alert_and_overlay_widgets() {
+    // Non-blocking KO? prompt pill, Proxy Scoop/Revive button & Alert/Low-Bat pill on root_
+    const int32_t ko_h = std::max<int32_t>(22, px_from_pct(dia_, 8.5f));
+    ko_banner_ = lv_obj_create(root_);
+    lv_obj_set_size(ko_banner_, px_from_pct(dia_, 58.0f), ko_h);
+    style_pill(ko_banner_, 0x450A0AU, kDangerColor, ko_h / 2);
+    lv_obj_set_flex_flow(ko_banner_, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(ko_banner_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(ko_banner_, std::max<int32_t>(4, px_from_pct(dia_, 1.5f)), 0);
+    lv_obj_remove_flag(ko_banner_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(ko_banner_, LV_ALIGN_CENTER, 0, px_from_pct(dia_, 20.0f));
+    lv_obj_add_flag(ko_banner_, LV_OBJ_FLAG_HIDDEN);
+
+    ko_lbl_ = lv_label_create(ko_banner_);
+    lv_label_set_text(ko_lbl_, "KO?");
+    lv_obj_set_style_text_font(ko_lbl_, typo_.pill, 0);
+    lv_obj_set_style_text_color(ko_lbl_, lv_color_hex(0xFECACAU), 0);
+
+    const int32_t kb_h = std::max<int32_t>(18, px_from_pct(dia_, 6.8f));
+    ko_confirm_btn_ = lv_obj_create(ko_banner_);
+    lv_obj_set_size(ko_confirm_btn_, px_from_pct(dia_, 16.0f), kb_h);
+    style_pill(ko_confirm_btn_, 0xB91C1CU, kDangerColor, kb_h / 2);
+    lv_obj_remove_flag(ko_confirm_btn_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t* kcl = lv_label_create(ko_confirm_btn_);
+    lv_label_set_text(kcl, "KO");
+    lv_obj_set_style_text_font(kcl, typo_.pill, 0);
+    lv_obj_set_style_text_color(kcl, lv_color_hex(0xFFFFFFU), 0);
+    lv_obj_center(kcl);
+
+    ko_alive_btn_ = lv_obj_create(ko_banner_);
+    lv_obj_set_size(ko_alive_btn_, px_from_pct(dia_, 21.0f), kb_h);
+    style_pill(ko_alive_btn_, kSurfaceHiColor, 0x64748BU, kb_h / 2);
+    lv_obj_remove_flag(ko_alive_btn_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t* kal = lv_label_create(ko_alive_btn_);
+    lv_label_set_text(kal, "ALIVE");
+    lv_obj_set_style_text_font(kal, typo_.pill, 0);
+    lv_obj_set_style_text_color(kal, lv_color_hex(0xF8FAFCU), 0);
+    lv_obj_center(kal);
+
+    proxy_ko_btn_ = lv_obj_create(root_);
+    lv_obj_set_size(proxy_ko_btn_, px_from_pct(dia_, 24.0f), kb_h);
+    style_pill(proxy_ko_btn_, 0x7F1D1DU, kDangerColor, kb_h / 2);
+    lv_obj_remove_flag(proxy_ko_btn_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(proxy_ko_btn_, LV_ALIGN_CENTER, 0, px_from_pct(dia_, 20.0f));
+    lv_obj_add_flag(proxy_ko_btn_, LV_OBJ_FLAG_HIDDEN);
+    proxy_ko_lbl_ = lv_label_create(proxy_ko_btn_);
+    lv_label_set_text(proxy_ko_lbl_, "SCOOP");
+    lv_obj_set_style_text_font(proxy_ko_lbl_, typo_.pill, 0);
+    lv_obj_set_style_text_color(proxy_ko_lbl_, lv_color_hex(0xF8FAFCU), 0);
+    lv_obj_center(proxy_ko_lbl_);
+
+    const int32_t al_h = std::max<int32_t>(16, px_from_pct(dia_, 6.2f));
+    alert_pill_ = lv_obj_create(root_);
+    lv_obj_set_size(alert_pill_, LV_SIZE_CONTENT, al_h);
+    style_pill(alert_pill_, 0x451A03U, 0xF59E0BU, al_h / 2);
+    lv_obj_set_style_pad_hor(alert_pill_, std::max<int32_t>(6, px_from_pct(dia_, 2.2f)), 0);
+    lv_obj_remove_flag(alert_pill_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(alert_pill_, LV_ALIGN_CENTER, 0, -px_from_pct(dia_, 24.5f));
+    lv_obj_add_flag(alert_pill_, LV_OBJ_FLAG_HIDDEN);
+    alert_lbl_ = lv_label_create(alert_pill_);
+    lv_obj_set_style_text_font(alert_lbl_, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(alert_lbl_, lv_color_hex(0xFEF3C7U), 0);
+    lv_obj_center(alert_lbl_);
+
+    // Full-screen Victory & RNG takeover overlays on display top layer (multi-display isolated)
+    lv_obj_t* top_layer = (disp_ != nullptr) ? lv_display_get_layer_top(disp_) : lv_layer_top();
+    victory_overlay_ = lv_obj_create(top_layer);
+    lv_obj_set_size(victory_overlay_, dia_, dia_);
+    lv_obj_center(victory_overlay_);
+    style_pill(victory_overlay_, 0x070A10U, kGoldColor, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_border_width(victory_overlay_, std::max<int32_t>(3, px_from_pct(dia_, 1.5f)), 0);
+    lv_obj_remove_flag(victory_overlay_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(victory_overlay_, LV_OBJ_FLAG_HIDDEN);
+
+    victory_title_lbl_ = lv_label_create(victory_overlay_);
+    lv_label_set_text(victory_title_lbl_, "VICTORY");
+    lv_obj_set_style_text_font(victory_title_lbl_, typo_.header, 0);
+    lv_obj_set_style_text_color(victory_title_lbl_, lv_color_hex(kGoldColor), 0);
+    lv_obj_align(victory_title_lbl_, LV_ALIGN_CENTER, 0, -px_from_pct(dia_, 25.0f));
+
+    victory_winner_lbl_ = lv_label_create(victory_overlay_);
+    lv_obj_set_style_text_font(victory_winner_lbl_, typo_.life_compact, 0);
+    lv_obj_set_style_text_color(victory_winner_lbl_, lv_color_hex(0xFFFFFFU), 0);
+    lv_obj_set_style_text_align(victory_winner_lbl_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(victory_winner_lbl_);
+
+    victory_hint_lbl_ = lv_label_create(victory_overlay_);
+    lv_label_set_text(victory_hint_lbl_, "TAP OR SPIN TO CLOSE");
+    lv_obj_set_style_text_font(victory_hint_lbl_, typo_.pill, 0);
+    lv_obj_set_style_text_color(victory_hint_lbl_, lv_color_hex(kTextMuted), 0);
+    lv_obj_align(victory_hint_lbl_, LV_ALIGN_CENTER, 0, px_from_pct(dia_, 26.0f));
+
+    rng_overlay_ = lv_obj_create(top_layer);
+    lv_obj_set_size(rng_overlay_, dia_, dia_);
+    lv_obj_center(rng_overlay_);
+    style_pill(rng_overlay_, 0x070A10U, 0x334155U, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_border_width(rng_overlay_, std::max<int32_t>(2, px_from_pct(dia_, 1.0f)), 0);
+    lv_obj_remove_flag(rng_overlay_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(rng_overlay_, LV_OBJ_FLAG_HIDDEN);
+
+    rng_title_lbl_ = lv_label_create(rng_overlay_);
+    lv_obj_set_style_text_font(rng_title_lbl_, typo_.header, 0);
+    lv_obj_set_style_text_color(rng_title_lbl_, lv_color_hex(0x94A3B8U), 0);
+    lv_obj_align(rng_title_lbl_, LV_ALIGN_CENTER, 0, -px_from_pct(dia_, 34.0f));
+
+    rng_art_obj_ = lv_obj_create(rng_overlay_);
+    const int32_t art_sz = px_from_pct(dia_, 50.0f);
+    lv_obj_set_size(rng_art_obj_, art_sz, art_sz);
+    lv_obj_align(rng_art_obj_, LV_ALIGN_CENTER, 0, -px_from_pct(dia_, 3.0f));
+    lv_obj_set_style_bg_opa(rng_art_obj_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(rng_art_obj_, 0, 0);
+    lv_obj_set_style_pad_all(rng_art_obj_, 0, 0);
+    lv_obj_remove_flag(rng_art_obj_, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+    lv_obj_set_user_data(rng_art_obj_, &rng_art_spec_);
+    lv_obj_add_event_cb(rng_art_obj_, draw_rng_art_event_cb, LV_EVENT_DRAW_MAIN, nullptr);
+
+    rng_center_lbl_ = lv_label_create(rng_overlay_);
+    lv_obj_set_style_text_font(rng_center_lbl_, typo_.life_compact, 0);
+    lv_obj_set_style_text_color(rng_center_lbl_, lv_color_hex(0xFFFFFFU), 0);
+    lv_obj_align(rng_center_lbl_, LV_ALIGN_CENTER, 0, -px_from_pct(dia_, 3.0f));
+
+    rng_sub_lbl_ = lv_label_create(rng_overlay_);
+    lv_obj_set_style_text_font(rng_sub_lbl_, typo_.header, 0);
+    lv_obj_set_style_text_color(rng_sub_lbl_, lv_color_hex(kGoldColor), 0);
+    lv_obj_align(rng_sub_lbl_, LV_ALIGN_CENTER, 0, px_from_pct(dia_, 23.0f));
+
+    rng_again_btn_ = lv_obj_create(rng_overlay_);
+    const int32_t ag_w = px_from_pct(dia_, 28.0f);
+    const int32_t ag_h = std::max<int32_t>(20, px_from_pct(dia_, 9.0f));
+    lv_obj_set_size(rng_again_btn_, ag_w, ag_h);
+    style_pill(rng_again_btn_, kSurfaceHiColor, 0x475569U, ag_h / 2);
+    lv_obj_remove_flag(rng_again_btn_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(rng_again_btn_, LV_ALIGN_CENTER, 0, px_from_pct(dia_, 35.5f));
+
+    rng_again_lbl_ = lv_label_create(rng_again_btn_);
+    lv_label_set_text(rng_again_lbl_, LV_SYMBOL_REFRESH " AGAIN");
+    lv_obj_set_style_text_font(rng_again_lbl_, typo_.pill, 0);
+    lv_obj_set_style_text_color(rng_again_lbl_, lv_color_hex(0xF8FAFCU), 0);
+    lv_obj_center(rng_again_lbl_);
+}
 } // namespace ui
