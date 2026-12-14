@@ -1632,4 +1632,115 @@ void CommanderUi::handle_input(uint64_t now_ms) {
     handle_touch_gesture(in, tx, ty, now_ms);
     update_idle_auto_revert(now_ms);
 }
+
+void CommanderUi::refresh_opponent_arcs(uint64_t now_ms) {
+    const uint8_t sc = engine_->seat_count();
+    opp_count_ = 0;
+    for (uint8_t offset = 1; offset < sc && opp_count_ < kMaxOpponents; ++offset) {
+        opp_seats_[opp_count_++] = static_cast<uint8_t>((editing_seat_ + offset) % sc);
+    }
+
+    constexpr float kSpanStartClock = 215.0f;
+    constexpr float kTotalSpan = 290.0f;
+    constexpr float kGapDeg = 6.0f;
+    const float slot_span = (opp_count_ > 0)
+                                ? ((kTotalSpan - kGapDeg * static_cast<float>(opp_count_ - 1)) / static_cast<float>(opp_count_))
+                                : kTotalSpan;
+    const float label_r = static_cast<float>(px_from_pct(dia_, dia_ <= 240 ? 30.0f : 33.5f));
+    const float dot_r = static_cast<float>(px_from_pct(dia_, 44.5f));
+    const int32_t base_arc_w = std::max<int32_t>(6, px_from_pct(dia_, 5.5f));
+    const int32_t active_arc_w = base_arc_w + std::max<int32_t>(2, base_arc_w / 3);
+    const int32_t max_side_dx = px_from_pct(dia_, 38.0f);
+
+    for (uint8_t i = 0; i < kMaxOpponents; ++i) {
+        if (i >= opp_count_) {
+            set_hidden(opp_arcs_[i], true);
+            set_hidden(opp_labels_[i], true);
+            set_hidden(opp_edit_dots_[i], true);
+            continue;
+        }
+        set_hidden(opp_arcs_[i], false);
+        set_hidden(opp_labels_[i], mode_ != ScreenMode::MainLife);
+
+        const uint8_t seat = opp_seats_[i];
+        const float s_clock = std::fmod(kSpanStartClock + static_cast<float>(i) * (slot_span + kGapDeg), 360.0f);
+        const float e_clock = std::fmod(s_clock + slot_span, 360.0f);
+        const float mid_clock = std::fmod(s_clock + slot_span * 0.5f, 360.0f);
+        opp_start_deg_[i] = s_clock;
+        opp_end_deg_[i] = e_clock;
+
+        auto to_lv_deg = [](float cdeg) -> int32_t {
+            float d = cdeg - 90.0f;
+            if (d < 0.0f) d += 360.0f;
+            return static_cast<int32_t>(std::lround(d));
+        };
+        const uint16_t lv_s = static_cast<uint16_t>(to_lv_deg(s_clock));
+        const uint16_t lv_e = static_cast<uint16_t>(to_lv_deg(e_clock));
+        if (static_cast<uint16_t>(lv_arc_get_bg_angle_start(opp_arcs_[i])) != lv_s ||
+            static_cast<uint16_t>(lv_arc_get_bg_angle_end(opp_arcs_[i])) != lv_e) {
+            lv_arc_set_bg_angles(opp_arcs_[i], lv_s, lv_e);
+            lv_arc_set_angles(opp_arcs_[i], lv_s, lv_e);
+        }
+
+        // Keep seat's unique hue; dim KO'd seats; show active turn via thicker arc stroke & label highlight
+        const bool is_ko = engine_->is_seat_ko(seat);
+        const bool is_turn = (!is_ko && engine_->turn().active_seat == seat);
+        const uint32_t col = is_ko
+                                 ? 0x334155U
+                                 : (engine_->is_seat_eliminated(seat)
+                                        ? kDangerColor
+                                        : engine_->effective_seat_color_hex(seat));
+        const lv_color_t want_col = lv_color_hex(col);
+        if (!lv_color_eq(lv_obj_get_style_arc_color(opp_arcs_[i], LV_PART_INDICATOR), want_col)) {
+            lv_obj_set_style_arc_color(opp_arcs_[i], want_col, LV_PART_INDICATOR);
+        }
+        const int32_t want_w = is_turn ? active_arc_w : base_arc_w;
+        if (lv_obj_get_style_arc_width(opp_arcs_[i], LV_PART_INDICATOR) != want_w) {
+            lv_obj_set_style_arc_width(opp_arcs_[i], want_w, LV_PART_INDICATOR);
+        }
+
+        const lv_color_t lbl_col = lv_color_hex(is_ko ? 0x64748BU : (is_turn ? kGoldColor : 0xF8FAFCU));
+        if (!lv_color_eq(lv_obj_get_style_text_color(opp_labels_[i], 0), lbl_col)) {
+            lv_obj_set_style_text_color(opp_labels_[i], lbl_col, 0);
+        }
+
+        const int16_t life_val = engine_->seat_life_display(seat, now_ms);
+        const uint16_t cmd_from_opp = engine_->total_cmd_damage(editing_seat_, seat);
+        char tag[8]{};
+        format_seat_tag(seat, tag, sizeof(tag));
+        char buf[28];
+        const char* pfx = is_turn ? "*" : "";
+        if (is_ko) {
+            std::snprintf(buf, sizeof(buf), "%s:KO", tag);
+        } else if (cmd_from_opp > 0) {
+            std::snprintf(buf, sizeof(buf), "%s%s:%d\nC%u", pfx, tag, life_val, cmd_from_opp);
+        } else {
+            std::snprintf(buf, sizeof(buf), "%s%s:%d", pfx, tag, life_val);
+        }
+        const char* prev_lbl = lv_label_get_text(opp_labels_[i]);
+        if (prev_lbl == nullptr || std::strcmp(prev_lbl, buf) != 0) {
+            lv_label_set_text(opp_labels_[i], buf);
+            lv_obj_set_style_text_align(opp_labels_[i], LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_update_layout(opp_labels_[i]);
+            const int32_t lw = lv_obj_get_width(opp_labels_[i]);
+            const int32_t lh = lv_obj_get_height(opp_labels_[i]);
+            int32_t lx = 0;
+            int32_t ly = 0;
+            polar_to_xy(cx_, cy_, label_r, mid_clock, lx, ly);
+            lx = std::clamp(lx, cx_ - max_side_dx + lw / 2, cx_ + max_side_dx - lw / 2);
+            lv_obj_set_pos(opp_labels_[i], lx - lw / 2, ly - lh / 2);
+        }
+
+        if (engine_->is_seat_remotely_edited(seat, now_ms)) {
+            int32_t dx = 0;
+            int32_t dy = 0;
+            polar_to_xy(cx_, cy_, dot_r, mid_clock, dx, dy);
+            const int32_t dsz = lv_obj_get_width(opp_edit_dots_[i]);
+            lv_obj_set_pos(opp_edit_dots_[i], dx - dsz / 2, dy - dsz / 2);
+            set_hidden(opp_edit_dots_[i], false);
+        } else {
+            set_hidden(opp_edit_dots_[i], true);
+        }
+    }
+}
 } // namespace ui
