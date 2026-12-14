@@ -439,4 +439,84 @@ void PosixWsServer::handle_api_diag(Client& c, std::string_view target,
     close(c.fd);
     c.fd = -1;
 }
+
+void PosixWsServer::handle_api_wifi(Client& c, std::string_view req, size_t hdr_end, std::string_view method,
+                                    std::string_view target, const core::CommanderEngine& engine) {
+    if (!check_pin_or_forbid(c.fd, target, engine)) return;
+
+    if (wifi_cfg_ == nullptr) {
+        static constexpr char kErr[] =
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        send_all(c.fd, kErr, sizeof(kErr) - 1);
+        close(c.fd);
+        c.fd = -1;
+        return;
+    }
+    if (method == "POST") {
+        const size_t content_len = parse_content_length(req.substr(0, hdr_end));
+        if (content_len > 1024U) {
+            close(c.fd);
+            c.fd = -1;
+            return;
+        }
+        if (req.size() < hdr_end + 4 + content_len) return;
+        if (!web::apply_wifi_ota_json(*wifi_cfg_, req.substr(hdr_end + 4, content_len))) {
+            static constexpr char kBad[] =
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 19\r\n"
+                "Connection: close\r\n\r\n{\"error\":\"bad_wifi\"}";
+            send_all(c.fd, kBad, sizeof(kBad) - 1);
+            close(c.fd);
+            c.fd = -1;
+            return;
+        }
+        if (nvs_ != nullptr) {
+            uint8_t wblob[core::kWifiOtaBlobSize]{};
+            const size_t wlen = core::encode_wifi_ota_blob(*wifi_cfg_, wblob);
+            if (wlen > 0) (void)nvs_->save_wifi_blob({wblob, wlen});
+        }
+    }
+    char buf[384];
+    const size_t n = web::format_wifi_ota_json(*wifi_cfg_, buf);
+    send_http_json(c.fd, buf, n);
+    close(c.fd);
+    c.fd = -1;
+}
+
+void PosixWsServer::handle_api_ota(Client& c, std::string_view method, std::string_view target,
+                                   const core::CommanderEngine& engine) {
+    if (!check_pin_or_forbid(c.fd, target, engine)) return;
+
+    if (target.rfind("/api/ota/check", 0) == 0 && method == "POST") {
+        req_ota_check_ = true;
+        static constexpr char kOk[] = "{\"ok\":true,\"queued\":\"check\"}";
+        send_http_json(c.fd, kOk, sizeof(kOk) - 1);
+    } else if (target.rfind("/api/ota/install", 0) == 0 && method == "POST") {
+        req_ota_install_ = true;
+        static constexpr char kOk[] = "{\"ok\":true,\"queued\":\"install\"}";
+        send_http_json(c.fd, kOk, sizeof(kOk) - 1);
+    } else {
+        core::OtaStatusSnapshot st{};
+        if (ota_status_ != nullptr) st = *ota_status_;
+        char buf[256];
+        const size_t n = web::format_ota_status_json(st, buf);
+        send_http_json(c.fd, buf, n);
+    }
+    close(c.fd);
+    c.fd = -1;
+}
+
+void PosixWsServer::handle_api_log(Client& c, std::string_view target, const core::CommanderEngine& engine) {
+    if (!check_pin_or_forbid(c.fd, target, engine)) return;
+
+    uint32_t since = 0;
+    uint32_t limit = 32;
+    (void)parse_uint_query_param(target, "since", since);
+    (void)parse_uint_query_param(target, "limit", limit);
+
+    char page_buf[4096];
+    const size_t n = web::format_log_page_json(engine.game_epoch(), engine.event_log(), since, limit, page_buf);
+    send_http_json(c.fd, page_buf, n);
+    close(c.fd);
+    c.fd = -1;
+}
 } // namespace sim
