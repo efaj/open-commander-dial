@@ -180,5 +180,107 @@ size_t format_log_entry_body(bool include_op, uint16_t epoch, const core::GameLo
     return static_cast<size_t>(n);
 }
 
+bool extract_json_bool(std::string_view json, std::string_view key, bool& out_val) {
+    char pat[32];
+    const int pn = std::snprintf(pat, sizeof(pat), "\"%.*s\"", static_cast<int>(key.size()), key.data());
+    if (pn <= 0 || static_cast<size_t>(pn) >= sizeof(pat)) {
+        return false;
+    }
+    const size_t kpos = json.find(std::string_view(pat, static_cast<size_t>(pn)));
+    if (kpos == std::string_view::npos) {
+        return false;
+    }
+    size_t p = json.find(':', kpos + static_cast<size_t>(pn));
+    if (p == std::string_view::npos) {
+        return false;
+    }
+    ++p;
+    while (p < json.size() && (json[p] == ' ' || json[p] == '\t')) {
+        ++p;
+    }
+    if (json.substr(p).rfind("true", 0) == 0) {
+        out_val = true;
+        return true;
+    }
+    if (json.substr(p).rfind("false", 0) == 0) {
+        out_val = false;
+        return true;
+    }
+    int32_t iv = 0;
+    if (extract_json_int(json, key, iv)) {
+        out_val = (iv != 0);
+        return true;
+    }
+    return false;
+}
+
+bool extract_json_object_slice(std::string_view json, std::string_view key, std::string_view& out_obj) {
+    char pat[32];
+    const int pn = std::snprintf(pat, sizeof(pat), "\"%.*s\"", static_cast<int>(key.size()), key.data());
+    if (pn <= 0 || static_cast<size_t>(pn) >= sizeof(pat)) {
+        return false;
+    }
+    const size_t kpos = json.find(std::string_view(pat, static_cast<size_t>(pn)));
+    if (kpos == std::string_view::npos) {
+        return false;
+    }
+    const size_t brace = json.find('{', kpos + static_cast<size_t>(pn));
+    if (brace == std::string_view::npos) {
+        return false;
+    }
+    int depth = 0;
+    bool in_str = false;
+    for (size_t i = brace; i < json.size(); ++i) {
+        const char c = json[i];
+        if (c == '"' && (i == 0 || json[i - 1] != '\\')) {
+            in_str = !in_str;
+        } else if (!in_str) {
+            if (c == '{') ++depth;
+            else if (c == '}') {
+                --depth;
+                if (depth == 0) {
+                    out_obj = json.substr(brace, i - brace + 1U);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool extract_json_array_slice(std::string_view json, std::string_view key, std::string_view& out_arr) {
+    char pat[32];
+    const int pn = std::snprintf(pat, sizeof(pat), "\"%.*s\"", static_cast<int>(key.size()), key.data());
+    if (pn <= 0 || static_cast<size_t>(pn) >= sizeof(pat)) {
+        return false;
+    }
+    const size_t kpos = json.find(std::string_view(pat, static_cast<size_t>(pn)));
+    if (kpos == std::string_view::npos) {
+        return false;
+    }
+    const size_t brk = json.find('[', kpos + static_cast<size_t>(pn));
+    if (brk == std::string_view::npos) {
+        return false;
+    }
+    int depth = 0;
+    bool in_str = false;
+    for (size_t i = brk; i < json.size(); ++i) {
+        const char c = json[i];
+        if (c == '"' && (i == 0 || json[i - 1] != '\\')) {
+            in_str = !in_str;
+        } else if (!in_str) {
+            if (c == '[') ++depth;
+            else if (c == ']') {
+                --depth;
+                if (depth == 0) {
+                    out_arr = json.substr(brk, i - brk + 1U);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace
 } // namespace web
