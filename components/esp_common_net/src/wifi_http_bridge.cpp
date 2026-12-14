@@ -117,5 +117,104 @@ esp_err_t handle_owner_get(httpd_req_t* req) {
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
     return httpd_resp_send(req, g_ctx.owner_buf, static_cast<ssize_t>(n));
 }
+
+esp_err_t handle_owner_post(httpd_req_t* req) {
+    if (!check_http_pin(req)) return ESP_FAIL;
+    if (req->content_len <= 0 || req->content_len >= static_cast<int>(sizeof(g_ctx.owner_buf))) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Body size invalid");
+        return ESP_FAIL;
+    }
+    int pos = 0;
+    while (pos < req->content_len) {
+        const int r = httpd_req_recv(req, g_ctx.owner_buf + pos, static_cast<size_t>(req->content_len - pos));
+        if (r <= 0) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+            return ESP_FAIL;
+        }
+        pos += r;
+    }
+    core::DeviceOwnerConfig cfg = g_ctx.engine->owner_config();
+    if (!web::apply_owner_config_json(cfg, std::string_view(g_ctx.owner_buf, static_cast<size_t>(pos)))) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid owner JSON");
+        return ESP_FAIL;
+    }
+    g_ctx.engine->set_owner_config(cfg, monotonic_ms(), true);
+    if (g_ctx.hal != nullptr) {
+        g_ctx.hal->set_battery_trim_mv(g_ctx.engine->owner_config().hw.adc_trim_mv);
+    }
+    g_ctx.mutated.store(true);
+    const size_t n = web::format_owner_config_json(g_ctx.engine->owner_config(), g_ctx.owner_buf);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, g_ctx.owner_buf, static_cast<ssize_t>(n));
+}
+
+esp_err_t handle_wifi_get(httpd_req_t* req) {
+    if (!check_http_pin(req)) return ESP_FAIL;
+    if (g_ctx.wifi_cfg == nullptr) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Wi-Fi cfg missing");
+        return ESP_FAIL;
+    }
+    char buf[384];
+    const size_t n = web::format_wifi_ota_json(*g_ctx.wifi_cfg, buf);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    return httpd_resp_send(req, buf, static_cast<ssize_t>(n));
+}
+
+esp_err_t handle_wifi_post(httpd_req_t* req) {
+    if (!check_http_pin(req)) return ESP_FAIL;
+    if (g_ctx.wifi_cfg == nullptr || req->content_len <= 0 || req->content_len >= 512) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Body size invalid");
+        return ESP_FAIL;
+    }
+    char body[512]{};
+    int pos = 0;
+    while (pos < req->content_len) {
+        const int r = httpd_req_recv(req, body + pos, static_cast<size_t>(req->content_len - pos));
+        if (r <= 0) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+            return ESP_FAIL;
+        }
+        pos += r;
+    }
+    if (!web::apply_wifi_ota_json(*g_ctx.wifi_cfg, std::string_view(body, static_cast<size_t>(pos)))) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Wi-Fi JSON");
+        return ESP_FAIL;
+    }
+    if (g_ctx.nvs != nullptr) {
+        uint8_t blob[core::kWifiOtaBlobSize]{};
+        const size_t blen = core::encode_wifi_ota_blob(*g_ctx.wifi_cfg, blob);
+        if (blen > 0) (void)g_ctx.nvs->save_wifi_blob({blob, blen});
+    }
+    char resp[384];
+    const size_t n = web::format_wifi_ota_json(*g_ctx.wifi_cfg, resp);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, resp, static_cast<ssize_t>(n));
+}
+
+esp_err_t handle_ota_status_get(httpd_req_t* req) {
+    if (!check_http_pin(req)) return ESP_FAIL;
+    core::OtaStatusSnapshot st{};
+    if (g_ctx.ota_status != nullptr) st = *g_ctx.ota_status;
+    char buf[256];
+    const size_t n = web::format_ota_status_json(st, buf);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    return httpd_resp_send(req, buf, static_cast<ssize_t>(n));
+}
+
+esp_err_t handle_ota_check_post(httpd_req_t* req) {
+    if (!check_http_pin(req)) return ESP_FAIL;
+    g_ctx.req_ota_check.store(true);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true,\"queued\":\"check\"}");
+}
+
+esp_err_t handle_ota_install_post(httpd_req_t* req) {
+    if (!check_http_pin(req)) return ESP_FAIL;
+    g_ctx.req_ota_install.store(true);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true,\"queued\":\"install\"}");
+}
 } // namespace
 } // namespace esp_net
