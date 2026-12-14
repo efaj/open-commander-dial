@@ -949,4 +949,116 @@ void CommanderEngine::update_victory_state(uint64_t now_ms) {
         victory_dismissed_ = false;
     }
 }
+
+void CommanderEngine::enter_discovery_standby() {
+    is_host_ = false;
+    game_epoch_ = 0;
+    dirty_sync_ = false;
+    writer_slot_ = static_cast<uint8_t>(1U + (node_id_ % (kMaxWriters - 1U)));
+    for (uint8_t i = 0; i < kMaxWriters; ++i) {
+        slot_leases_[i] = 0;
+        slot_home_seat_[i] = kNoSeat;
+    }
+}
+
+void CommanderEngine::promote_after_recovery(bool be_host, uint64_t now_ms) {
+    if (be_host) {
+        is_host_ = true;
+        writer_slot_ = 0;
+        slot_leases_[0] = node_id_;
+        slot_home_seat_[0] = home_seat_;
+        host_last_seen_ms_ = now_ms;
+    }
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::decline_checkpoint_and_reset(bool be_host, uint64_t now_ms) {
+    resume_pending_ = false;
+    resume_decision_ = 0;
+    if (nvs_ != nullptr) {
+        (void)nvs_->clear_match_checkpoint();
+    }
+    is_host_ = be_host;
+    if (be_host) {
+        writer_slot_ = 0;
+        slot_leases_[0] = node_id_;
+        slot_home_seat_[0] = home_seat_;
+        game_epoch_ = 1;
+        dirty_sync_ = true;
+    } else {
+        writer_slot_ = static_cast<uint8_t>(1U + (node_id_ % (kMaxWriters - 1U)));
+        game_epoch_ = 0;
+        dirty_sync_ = false;
+    }
+    local_turn_anchor_ms_ = now_ms;
+    host_last_seen_ms_ = now_ms;
+    reset_registers(kDefaultSeats, kDefaultStartingLife);
+    project_owner_to_seat(now_ms, be_host);
+    if (event_log_ != nullptr) {
+        event_log_->clear(now_ms);
+    }
+}
+
+void CommanderEngine::submit_resume_decision(bool accept) {
+    if (resume_pending_) {
+        resume_decision_ = accept ? 1 : -1;
+    }
+}
+
+bool CommanderEngine::consume_resume_decision(bool& out_accept) {
+    if (resume_decision_ == 0) {
+        return false;
+    }
+    out_accept = (resume_decision_ > 0);
+    resume_decision_ = 0;
+    return true;
+}
+
+bool CommanderEngine::restore_from_checkpoint(const StateSnapshot& snap,
+                                              const SeatProfile profiles[kMaxSeats],
+                                              uint64_t now_ms) {
+    if (snap.game_epoch == 0) {
+        return false;
+    }
+    game_epoch_ = snap.game_epoch;
+    max_observed_seq_ = 0;
+    table_cfg_ = snap.table_cfg;
+    table_cfg_.seat_count = std::clamp(table_cfg_.seat_count, kMinSeats, kMaxSeats);
+    table_cfg_.starting_life = normalize_starting_life(table_cfg_.starting_life);
+    monarch_ = snap.monarch;
+    initiative_ = snap.initiative;
+    turn_ = snap.turn;
+    storm_ = snap.storm;
+    day_night_ = snap.day_night;
+    rng_ = snap.rng;
+
+    for (uint8_t s = 0; s < kMaxSeats; ++s) {
+        life_[s] = snap.life[s];
+        counters_[s] = snap.counters[s];
+        life_previews_[s] = DeltaPreview{};
+        for (uint8_t src = 0; src < kMaxSeats; ++src) {
+            cmd_dmg_[s][src] = snap.cmd_dmg[s][src];
+        }
+        if (profiles != nullptr) {
+            seat_profiles_[s] = profiles[s];
+        }
+    }
+    if (!turn_.is_paused) {
+        const uint64_t extra_sec = (snap.live_turn_elapsed_sec >= turn_.base_elapsed_sec)
+                                       ? (snap.live_turn_elapsed_sec - turn_.base_elapsed_sec)
+                                       : 0ULL;
+        const uint64_t extra_ms = extra_sec * 1000ULL;
+        local_turn_anchor_ms_ = (now_ms > extra_ms) ? (now_ms - extra_ms) : 0ULL;
+    } else {
+        local_turn_anchor_ms_ = now_ms;
+    }
+    project_owner_to_seat(now_ms, false);
+    recompute_effective_colors();
+    clear_all_gestures();
+    lethal_suppressed_mask_ = 0;
+    update_victory_state(now_ms);
+    checkpoint_dirty_ = false;
+    dirty_sync_ = true;
+    return true;
+}
 } // namespace core
