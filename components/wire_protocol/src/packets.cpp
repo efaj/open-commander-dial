@@ -444,4 +444,51 @@ bool decode_seat_profile(std::span<const uint8_t> pkt, SeatProfileWireMsg& out_m
     (void)r.read_u16();
     return r.ok() && r.position() == kSeatProfilePacketSize;
 }
+
+InspectResult inspect_packet(std::span<const uint8_t> pkt,
+                             PacketType& out_type,
+                             uint16_t& out_pod_id,
+                             uint8_t& out_wire_ver) {
+    out_type = PacketType::StateSync;
+    out_pod_id = 0;
+    out_wire_ver = 0;
+    if (pkt.size() < kHeaderSize + 2 || pkt.size() > kMaxWirePacketSize) {
+        return InspectResult::Invalid;
+    }
+
+    ByteReader r(pkt);
+    const uint16_t magic = r.read_u16();
+    if (magic != kWireMagic) {
+        return InspectResult::Invalid;
+    }
+
+    // Verify trailing CRC16-CCITT BEFORE checking protocol_version so RF noise cannot spoof alerts
+    const uint16_t computed = crc16_ccitt(pkt.first(pkt.size() - 2));
+    const uint16_t embedded = static_cast<uint16_t>(pkt[pkt.size() - 2]) |
+                              static_cast<uint16_t>(pkt[pkt.size() - 1] << 8);
+    if (computed != embedded) {
+        return InspectResult::Invalid;
+    }
+
+    const uint8_t ver_type = r.read_u8();
+    (void)r.read_u8();
+    out_pod_id = r.read_u16();
+    out_wire_ver = static_cast<uint8_t>((ver_type >> 4) & 0x0FU);
+    if (out_wire_ver != kWireVersion) {
+        return InspectResult::VersionMismatch;
+    }
+
+    const uint8_t t = static_cast<uint8_t>(ver_type & 0x0FU);
+    if (t < static_cast<uint8_t>(PacketType::StateSync) || t > static_cast<uint8_t>(PacketType::SeatProfile)) {
+        return InspectResult::Invalid;
+    }
+    out_type = static_cast<PacketType>(t);
+    return InspectResult::Ok;
+}
+
+bool peek_packet_type(std::span<const uint8_t> pkt, PacketType& out_type, uint16_t& out_pod_id) {
+    uint8_t ver = 0;
+    return inspect_packet(pkt, out_type, out_pod_id, ver) == InspectResult::Ok;
+}
+
 } // namespace wire
