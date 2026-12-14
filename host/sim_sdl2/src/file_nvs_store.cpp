@@ -163,4 +163,74 @@ bool FileNvsStore::load_wifi_blob(std::span<uint8_t> out_buf, size_t& out_len) {
     out_len = wifi_blob_.size();
     return true;
 }
+
+bool FileNvsStore::save_wifi_blob(std::span<const uint8_t> blob) {
+    if (blob.size() > 2048U) {
+        return false;
+    }
+    load_from_disk();
+    wifi_blob_.assign(blob.begin(), blob.end());
+    return flush_to_disk();
+}
+
+bool FileNvsStore::load_match_checkpoint(std::span<uint8_t> out_buf, size_t& out_len) {
+    out_len = 0;
+    if (out_buf.empty()) {
+        return false;
+    }
+    if (!in_memory_ && path_[0] != '\0') {
+        char ckpt_path[272]{};
+        std::snprintf(ckpt_path, sizeof(ckpt_path), "%s.ckpt", path_);
+        FILE* f = std::fopen(ckpt_path, "rb");
+        if (f == nullptr) {
+            return false;
+        }
+        ckpt_blob_.resize(out_buf.size());
+        const size_t n = std::fread(ckpt_blob_.data(), 1, out_buf.size(), f);
+        std::fclose(f);
+        if (n == 0) {
+            ckpt_blob_.clear();
+            return false;
+        }
+        ckpt_blob_.resize(n);
+    }
+    if (ckpt_blob_.empty() || out_buf.size() < ckpt_blob_.size()) {
+        return false;
+    }
+    std::memcpy(out_buf.data(), ckpt_blob_.data(), ckpt_blob_.size());
+    out_len = ckpt_blob_.size();
+    return true;
+}
+
+bool FileNvsStore::save_match_checkpoint(std::span<const uint8_t> blob) {
+    if (blob.empty() || blob.size() > 2048U) {
+        return false;
+    }
+    ckpt_blob_.assign(blob.begin(), blob.end());
+    ++ckpt_write_count_;
+    if (!in_memory_ && path_[0] != '\0') {
+        char ckpt_path[272]{};
+        std::snprintf(ckpt_path, sizeof(ckpt_path), "%s.ckpt", path_);
+        FILE* f = std::fopen(ckpt_path, "wb");
+        if (f == nullptr) {
+            return false;
+        }
+        const bool ok = (std::fwrite(ckpt_blob_.data(), 1, ckpt_blob_.size(), f) == ckpt_blob_.size());
+        std::fclose(f);
+        return ok;
+    }
+    return true;
+}
+
+bool FileNvsStore::clear_match_checkpoint() {
+    ckpt_blob_.clear();
+    ++ckpt_clear_count_;
+    if (!in_memory_ && path_[0] != '\0') {
+        char ckpt_path[272]{};
+        std::snprintf(ckpt_path, sizeof(ckpt_path), "%s.ckpt", path_);
+        (void)std::remove(ckpt_path);
+    }
+    return true;
+}
+
 } // namespace sim
