@@ -180,3 +180,109 @@ void handle_ota_requests(core::CommanderEngine& engine, hal::INvsStore& nvs, con
 }
 
 } // namespace
+
+extern "C" void app_main(void) {
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ESP_ERROR_CHECK(nvs_flash_init());
+    }
+
+    auto& hal = hal::board_hal();
+    auto& nvs = hal::board_nvs();
+    const auto& caps = hal.capabilities();
+    ESP_LOGI(kTag, "Booting board=%s isa=%s chip=%s (%ux%u, psram=%d, rotary=%d)",
+             caps.board_id, caps.isa_name, caps.chip_name,
+             caps.screen_width, caps.screen_height,
+             caps.has_psram ? 1 : 0, caps.has_rotary_encoder ? 1 : 0);
+
+    lv_init();
+    if (!hal::board_init_lvgl_display()) {
+        ESP_LOGE(kTag, "Display init failed");
+        return;
+    }
+
+    uint16_t pin = 0;
+    (void)nvs.load_pod_pin(pin);
+    const uint64_t t0 = now_ms();
+
+    static core::GameEventLog event_log;
+    static core::CommanderEngine engine;
+    engine.attach_event_log(&event_log);
+    engine.attach_nvs(&nvs);
+    engine.init(derive_node_id(), 0, pin, true, t0);
+    hal.set_battery_trim_mv(engine.owner_config().hw.adc_trim_mv);
+
+    static wire::MatchRecoveryController recovery;
+    const bool probe_started = recovery.begin_boot_probe(engine, &nvs, true, t0);
+
+    static core::WifiOtaConfig wifi_cfg{};
+    std::snprintf(wifi_cfg.manifest_url, sizeof(wifi_cfg.manifest_url), "%s", OPEN_DIAL_DEFAULT_OTA_MANIFEST_URL);
+    {
+        uint8_t wblob[core::kWifiOtaBlobSize]{};
+        size_t wlen = 0;
+        if (nvs.load_wifi_blob(wblob, wlen)) {
+            core::WifiOtaConfig loaded{};
+            if (core::decode_wifi_ota_blob({wblob, wlen}, loaded)) wifi_cfg = loaded;
+        }
+    }
+
+    static core::OtaStatusSnapshot ota_status{};
+    std::snprintf(ota_status.current_version, sizeof(ota_status.current_version), "%s", OPEN_DIAL_VERSION_STRING);
+    static core::OtaManifestResult ota_manifest{};
+    static esp_net::GithubOtaManager ota_mgr;
+
+    static esp_net::EspNowTransport transport;
+    transport.init(esp_net::WifiModeKind::OfflineSoftApCh6, "CommanderPod", nullptr,
+                   core::offline_channel_for_pod(pin));
+    uint16_t active_pod_id = engine.pod_id();
+
+    static esp_net::WifiHttpBridge http_bridge;
+    http_bridge.start(engine, caps, 80, &nvs, &wifi_cfg, &ota_status, ota_mgr.current_ota_state_string(),
+                      &hal, transport.current_channel(), 0);
+
+    static ui::CommanderUi ui;
+    ui.init(hal, engine, &nvs, t0);
+    ui.set_ota_status(ota_status);
+
+    if (probe_started) {
+        uint8_t hbuf[wire::kMaxWirePacketSize];
+        const size_t hlen = wire::encode_hello(
+            engine.export_hello(caps.has_rotary_encoder ? 0x01 : 0x00), hbuf);
+        if (hlen > 0) (void)transport.broadcast({hbuf, hlen});
+    }
+
+    verify_boot_partition();
+    update_join_url_banner(transport, ui);
+
+    uint64_t last_ms = t0;
+    while (true) {
+        const uint64_t cur_ms = now_ms();
+        const uint32_t dt = static_cast<uint32_t>(cur_ms - last_ms);
+        last_ms = cur_ms;
+        lv_tick_inc(dt > 0 ? dt : 10);
+
+        bool push_ws = ui.is_phone_setup_mode() ? false : drain_esp_now_packets(transport, engine, cur_ms);
+        if (transport.consume_ip_changed()) update_join_url_banner(transport, ui);
+        if (http_bridge.poll_mutated()) push_ws = true;
+
+        engine.tick(cur_ms);
+        recovery.tick(engine, &nvs, &hal, cur_ms);
+        ui.update(cur_ms);
+        handle_ota_requests(engine, nvs, caps, transport, http_bridge, ui,
+                            wifi_cfg, ota_mgr, ota_manifest, ota_status, cur_ms);
+
+        if (engine.pod_id() != active_pod_id) {
+            active_pod_id = engine.pod_id();
+            transport.reconfigure_offline_channel(core::offline_channel_for_pod(active_pod_id));
+        }
+        if (!ui.is_phone_setup_mode()) {
+            broadcast_esp_now_packets(transport, engine, caps.has_rotary_encoder, cur_ms, push_ws);
+        }
+        if (push_ws) http_bridge.broadcast_state(cur_ms);
+        http_bridge.broadcast_logs();
+
+        lv_timer_handler();
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
