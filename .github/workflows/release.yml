@@ -1,0 +1,97 @@
+name: Release & Firmware Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override for manual Pages/firmware test build (e.g. 0.1.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.rp.outputs.release_created }}
+      tag_name: ${{ steps.rp.outputs.tag_name }}
+      version: ${{ steps.rp.outputs.version }}
+    steps:
+      - name: Run release-please
+        id: rp
+        uses: googleapis/release-please-action@v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build-firmware:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    container:
+      image: espressif/idf:v6.1.1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: jc3636f118_s31
+            chip: esp32s31
+            preview: "true"
+          - board: waveshare_18_s3
+            chip: esp32s3
+            preview: "false"
+          - board: m5dial_s3
+            chip: esp32s3
+            preview: "false"
+          - board: touch_puck_c3
+            chip: esp32c3
+            preview: "false"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache IDF managed components and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ccache
+            managed_components
+          key: idf611-${{ matrix.board }}-${{ hashFiles('idf_component.yml', 'boards/**/sdkconfig.defaults') }}
+          restore-keys: |
+            idf611-${{ matrix.board }}-
+
+      - name: Build OTA and factory-merged binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${IDF_PATH:-/opt/esp/idf}/export.sh"
+          export IDF_CCACHE_ENABLE=1
+          rm -f sdkconfig
+          if [ "${{ matrix.preview }}" = "true" ]; then
+            idf.py -B "build_${{ matrix.board }}" -DBOARD_PROFILE="${{ matrix.board }}" -DOPEN_DIAL_GITHUB_REPO="${GITHUB_REPOSITORY}" --preview set-target "${{ matrix.chip }}"
+          else
+            idf.py -B "build_${{ matrix.board }}" -DBOARD_PROFILE="${{ matrix.board }}" -DOPEN_DIAL_GITHUB_REPO="${GITHUB_REPOSITORY}" set-target "${{ matrix.chip }}"
+          fi
+          idf.py -B "build_${{ matrix.board }}" -DBOARD_PROFILE="${{ matrix.board }}" -DOPEN_DIAL_GITHUB_REPO="${GITHUB_REPOSITORY}" build
+          mkdir -p dist
+          cp "build_${{ matrix.board }}/open_commander_dial.bin" "dist/open-dial-${{ matrix.board }}-ota.bin"
+          pushd "build_${{ matrix.board }}" >/dev/null
+          python -m esptool --chip "${{ matrix.chip }}" merge-bin \
+            -o "../dist/open-dial-${{ matrix.board }}-factory-merged.bin" "@flash_args"
+          popd >/dev/null
+          (cd dist && sha256sum "open-dial-${{ matrix.board }}-ota.bin" "open-dial-${{ matrix.board }}-factory-merged.bin" > "open-dial-${{ matrix.board }}.sha256")
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fw-${{ matrix.board }}
+          path: dist/
+
