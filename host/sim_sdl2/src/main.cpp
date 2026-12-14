@@ -276,4 +276,75 @@ bool drain_udp_packets(sim::UdpPeerTransport& transport, core::CommanderEngine& 
     }
     return push_ws_state;
 }
+
+void broadcast_pending_packets(sim::UdpPeerTransport& transport, core::CommanderEngine& engine,
+                               bool has_encoder, uint64_t now_ms, bool& push_ws_state) {
+    if (engine.should_broadcast_sync(now_ms)) {
+        uint8_t tx_buf[wire::kMaxWirePacketSize];
+        const size_t tx_len = wire::encode_state_sync(engine.export_snapshot(now_ms), tx_buf);
+        if (tx_len > 0 && transport.broadcast({tx_buf, tx_len})) {
+            engine.mark_sync_broadcasted(now_ms);
+        }
+        push_ws_state = true;
+    }
+    if (engine.should_broadcast_beacon(now_ms)) {
+        uint8_t bbuf[wire::kMaxWirePacketSize];
+        const size_t blen = wire::encode_beacon(engine.export_beacon(transport.current_channel(), now_ms), bbuf);
+        if (blen > 0 && transport.broadcast({bbuf, blen})) {
+            engine.mark_beacon_broadcasted(now_ms);
+        }
+    }
+    while (true) {
+        const uint8_t dseat = engine.next_dirty_profile_seat();
+        if (dseat == core::kNoSeat) break;
+        wire::SeatProfileWireMsg pmsg{};
+        pmsg.pod_id = engine.pod_id();
+        pmsg.game_epoch = engine.game_epoch();
+        pmsg.sender_node_id = engine.node_id();
+        pmsg.writer_slot = engine.writer_slot();
+        pmsg.sender_is_host = engine.is_host();
+        pmsg.seat_index = dseat;
+        pmsg.profile = engine.seat_profile(dseat);
+        uint8_t pbuf[wire::kMaxWirePacketSize];
+        const size_t plen = wire::encode_seat_profile(pmsg, pbuf);
+        if (plen > 0 && transport.broadcast({pbuf, plen})) {
+            engine.clear_dirty_profile_seat(dseat);
+            push_ws_state = true;
+        } else {
+            break;
+        }
+    }
+    if (!engine.is_host() && engine.consume_hello_request(now_ms)) {
+        uint8_t hbuf[wire::kMaxWirePacketSize];
+        const size_t hlen = wire::encode_hello(engine.export_hello(has_encoder ? 0x01 : 0x00), hbuf);
+        if (hlen > 0) transport.broadcast({hbuf, hlen});
+    }
+}
+
+int dump_headless_outputs(const SimCliOpts& opt, const sim::SdlBoardHal& hal,
+                          const core::CommanderEngine& engine) {
+    if (opt.headless_dump_path != nullptr) {
+        if (!sim::write_rgb565_bezel_png(opt.headless_dump_path, g_fb.pixels.data(), opt.res, opt.res, hal)) {
+            std::fprintf(stderr, "Failed to write PNG to %s\n", opt.headless_dump_path);
+            return 2;
+        }
+    }
+    if (opt.state_dump_path != nullptr) {
+        FILE* sf = std::fopen(opt.state_dump_path, "w");
+        if (sf != nullptr) {
+            std::fprintf(sf, "epoch=%u\n", engine.game_epoch());
+            for (uint8_t s = 0; s < engine.seat_count(); ++s) {
+                std::fprintf(sf, "seat%u_life=%d\n", s, engine.seat_life(s));
+            }
+            for (uint8_t t = 0; t < engine.seat_count(); ++t) {
+                for (uint8_t src = 0; src < engine.seat_count(); ++src) {
+                    const auto dmg = engine.total_cmd_damage(t, src);
+                    if (dmg > 0) std::fprintf(sf, "cmd_%u_%u=%u\n", t, src, dmg);
+                }
+            }
+            std::fclose(sf);
+        }
+    }
+    return 0;
+}
 } // namespace
