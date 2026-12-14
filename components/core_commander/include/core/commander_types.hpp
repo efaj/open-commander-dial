@@ -123,4 +123,129 @@ struct ObservedPod {
     uint8_t wifi_channel{0};
     uint8_t active{0};
 };
+
+enum class FieldKind : uint8_t {
+    None = 0,
+    Life = 1,
+    CmdPrimary = 2,
+    CmdPartner = 3,
+    TaxPrimary = 4,
+    TaxPartner = 5,
+    Poison = 6,
+    Energy = 7,
+    Rad = 8,
+    Experience = 9,
+    Monarch = 10,
+    Initiative = 11,
+    Turn = 12,
+    RingTier = 13,
+    Speed = 14,
+    Storm = 15,
+    CitysBlessing = 16,
+    DayNight = 17
+};
+
+enum class DayNight : uint8_t {
+    None = 0,
+    Day = 1,
+    Night = 2
+};
+
+enum class RngKind : uint8_t {
+    None = 0,
+    Coin = 1,
+    D6 = 2,
+    D20 = 3,
+    FirstPlayer = 4
+};
+
+using CounterKind = FieldKind;
+
+enum class ThemeStyle : uint8_t {
+    OledBlack = 0,
+    ManaRadialGlow = 1,
+    ChronoTickRing = 2
+};
+
+enum class ScreenRotation : uint8_t {
+    Rot0 = 0,
+    Rot90 = 1,
+    Rot180 = 2,
+    Rot270 = 3
+};
+
+enum class HapticLevel : uint8_t {
+    Off = 0,
+    LightTick = 1,
+    CrispDetent = 2
+};
+
+struct ThemeConfig {
+    ThemeStyle style{ThemeStyle::OledBlack};
+    bool ambient_turn_pulse{false};
+};
+
+struct DeckPreset {
+    bool used{false};
+    char deck_name[17]{};
+    uint8_t mana_mask{0};
+    bool partner_enabled{false};
+    bool auto_cmdr_life{true};
+    CounterKind default_counter_focus{FieldKind::Poison};
+};
+
+struct IdleDimConfig {
+    uint8_t active_brightness_pct{85};
+    uint8_t dim_brightness_pct{15};
+    uint16_t dim_timeout_sec{60};
+};
+
+struct RotaryPrefs {
+    bool invert_direction{false};
+    bool fast_spin_accel{false};
+};
+
+struct HardwarePrefs {
+    ScreenRotation rotation{ScreenRotation::Rot0};
+    IdleDimConfig dim{};
+    HapticLevel haptic_level{HapticLevel::CrispDetent};
+    bool turn_alert_haptic{true};
+    RotaryPrefs rotary{};
+    int16_t adc_trim_mv{0};
+};
+
+struct DeviceOwnerConfig {
+    char nickname[13]{};
+    char arc_tag[5]{};
+    uint8_t preferred_color_id{kAutoColorId};
+    uint8_t profile_rev{1};
+    ThemeConfig theme{};
+    std::array<DeckPreset, kMaxDeckPresets> decks{};
+    int8_t active_deck_slot{-1};
+    HardwarePrefs hw{};
+};
+
+struct SeatProfile {
+    uint32_t owner_node_id{0};
+    uint8_t profile_rev{0};
+    bool is_ephemeral_guest{false};
+    bool partner_enabled{false};
+    bool auto_cmdr_life{true};
+    uint8_t preferred_color_id{kAutoColorId};
+    uint8_t mana_mask{0};
+    CounterKind default_counter_focus{FieldKind::Poison};
+    char nickname[13]{};
+    char arc_tag[5]{};
+    char deck_name[17]{};
+};
+
+void sanitize_ascii_field(const char* src, char* dst, size_t max_chars, bool uppercase);
+void derive_arc_tag(const char* nickname, char out_tag[5]);
+size_t encode_owner_config_blob(const DeviceOwnerConfig& cfg, std::span<uint8_t> out_buf);
+bool decode_owner_config_blob(std::span<const uint8_t> blob, DeviceOwnerConfig& out_cfg);
+
+struct LifeRegister {
+    int16_t value{kDefaultStartingLife};
+    uint16_t stamp{0};
+};
 } // namespace core
