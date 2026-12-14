@@ -745,4 +745,115 @@ bool apply_owner_config_json(core::DeviceOwnerConfig& io_cfg, std::string_view j
     return true;
 }
 
+namespace {
+
+bool apply_phone_set_intent(core::CommanderEngine& engine, std::string_view json, uint64_t now_ms) {
+    int32_t seat = 0;
+    int32_t sub = 0;
+    int32_t val = 0;
+    char field[16]{};
+    if (!extract_json_int(json, "seat", seat) ||
+        !extract_json_str(json, "field", field, sizeof(field)) ||
+        !extract_json_int(json, "val", val)) {
+        return false;
+    }
+    (void)extract_json_int(json, "sub", sub);
+    if (seat < 0 || seat >= static_cast<int32_t>(core::kMaxSeats) ||
+        sub < 0 || sub >= static_cast<int32_t>(core::kMaxSeats)) {
+        return false;
+    }
+    const uint8_t u_seat = static_cast<uint8_t>(seat);
+    const uint8_t u_sub = static_cast<uint8_t>(sub);
+
+    if (std::strcmp(field, "life") == 0) {
+        engine.set_life_target(u_seat, static_cast<int16_t>(std::clamp<int32_t>(val, -999, 999)), now_ms);
+        return true;
+    }
+    if (std::strcmp(field, "cmd") == 0 || std::strcmp(field, "cmd_p") == 0) {
+        const bool is_partner = (std::strcmp(field, "cmd_p") == 0);
+        engine.set_cmdr_damage_target(u_seat, u_sub, is_partner,
+                                      static_cast<uint8_t>(std::clamp<int32_t>(val, 0, 255)), true, now_ms);
+        return true;
+    }
+    if (std::strcmp(field, "storm") == 0) {
+        engine.set_storm_target(static_cast<uint8_t>(std::clamp<int32_t>(val, 0, 63)), now_ms);
+        return true;
+    }
+
+    struct CounterMap {
+        const char* name;
+        core::FieldKind kind;
+        int32_t max_val;
+    };
+    static constexpr CounterMap kCounters[] = {
+        {"poison", core::FieldKind::Poison, 31},
+        {"tax", core::FieldKind::TaxPrimary, 15},
+        {"tax_p", core::FieldKind::TaxPartner, 15},
+        {"energy", core::FieldKind::Energy, 127},
+        {"rad", core::FieldKind::Rad, 31},
+        {"exp", core::FieldKind::Experience, 63},
+        {"ring", core::FieldKind::RingTier, 4},
+        {"spd", core::FieldKind::Speed, 4},
+    };
+    for (const auto& entry : kCounters) {
+        if (std::strcmp(field, entry.name) == 0) {
+            engine.set_counter_target(u_seat, entry.kind,
+                                      static_cast<uint8_t>(std::clamp<int32_t>(val, 0, entry.max_val)), now_ms);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool apply_phone_flag_intent(core::CommanderEngine& engine, std::string_view json, uint64_t now_ms) {
+    int32_t seat = 0;
+    int32_t val = -1;
+    char field[16]{};
+    if (!extract_json_str(json, "field", field, sizeof(field))) {
+        return false;
+    }
+    const bool has_seat = extract_json_int(json, "seat", seat);
+    (void)extract_json_int(json, "val", val);
+
+    if (std::strcmp(field, "day_night") == 0) {
+        if (val >= 0 && val <= 2) {
+            engine.set_day_night(static_cast<core::DayNight>(val), now_ms);
+        } else {
+            engine.cycle_day_night(now_ms);
+        }
+        return true;
+    }
+
+    if (!has_seat || seat < 0 || seat >= static_cast<int32_t>(core::kMaxSeats)) {
+        return false;
+    }
+    const uint8_t u_seat = static_cast<uint8_t>(seat);
+    if (std::strcmp(field, "monarch") == 0) {
+        engine.toggle_monarch(u_seat, now_ms);
+        return true;
+    }
+    if (std::strcmp(field, "init") == 0) {
+        engine.toggle_initiative(u_seat, now_ms);
+        return true;
+    }
+    if (std::strcmp(field, "bles") == 0) {
+        if (val >= 0) {
+            engine.set_citys_blessing(u_seat, val != 0, now_ms);
+        } else {
+            engine.toggle_citys_blessing(u_seat, now_ms);
+        }
+        return true;
+    }
+    if (std::strcmp(field, "auto") == 0) {
+        engine.set_auto_cmdr_life(u_seat, val != 0, now_ms);
+        return true;
+    }
+    if (std::strcmp(field, "prt") == 0) {
+        engine.set_partner(u_seat, val != 0, now_ms);
+        return true;
+    }
+    return false;
+}
+
+} // namespace
 } // namespace web
