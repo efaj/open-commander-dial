@@ -1024,4 +1024,113 @@ void CommanderUi::handle_pod_or_deck_button(int hit, uint64_t now_ms) {
         set_screen_mode(ScreenMode::MainLife, now_ms);
     }
 }
+
+void CommanderUi::handle_owner_settings_button(int hit, uint64_t now_ms) {
+    if (settings_page_ == 0) {
+        if (editing_text_mode_ != 0) {
+            const size_t max_len = (editing_text_mode_ == 1) ? 12U : 4U;
+            if (hit == 0) {
+                wheel_idx_ = (wheel_idx_ == 0) ? (kCharWheelLen - 1U) : static_cast<uint8_t>(wheel_idx_ - 1U);
+            } else if (hit == 1) {
+                const size_t len = std::strlen(text_draft_);
+                if (len < max_len) {
+                    text_draft_[len] = kCharWheel[wheel_idx_];
+                    text_draft_[len + 1] = '\0';
+                }
+            } else if (hit == 2) {
+                wheel_idx_ = static_cast<uint8_t>((wheel_idx_ + 1U) % kCharWheelLen);
+            } else if (hit == 3) {
+                const size_t len = std::strlen(text_draft_);
+                if (len > 0) text_draft_[len - 1] = '\0';
+            } else if (hit == 4) {
+                core::DeviceOwnerConfig cfg = engine_->owner_config();
+                if (editing_text_mode_ == 1) {
+                    core::sanitize_ascii_field(text_draft_, cfg.nickname, 12, false);
+                    cfg.arc_tag[0] = '\0';
+                } else {
+                    core::sanitize_ascii_field(text_draft_, cfg.arc_tag, 4, true);
+                }
+                engine_->set_owner_config(cfg, now_ms, true);
+                editing_text_mode_ = 0;
+            }
+            return;
+        }
+        core::DeviceOwnerConfig cfg = engine_->owner_config();
+        if (hit == 0) {
+            editing_text_mode_ = 1;
+            std::snprintf(text_draft_, sizeof(text_draft_), "%s", cfg.nickname);
+            wheel_idx_ = 0;
+        } else if (hit == 1) {
+            editing_text_mode_ = 2;
+            std::snprintf(text_draft_, sizeof(text_draft_), "%s", cfg.arc_tag);
+            wheel_idx_ = 0;
+        } else if (hit == 2) {
+            cfg.preferred_color_id = (cfg.preferred_color_id == core::kAutoColorId)
+                                         ? 0U
+                                         : ((cfg.preferred_color_id + 1U >= core::kMaxPaletteColors)
+                                                ? core::kAutoColorId
+                                                : static_cast<uint8_t>(cfg.preferred_color_id + 1U));
+            engine_->set_owner_config(cfg, now_ms, true);
+        } else if (hit == 3) {
+            const uint8_t nxt = static_cast<uint8_t>((static_cast<uint8_t>(cfg.theme.style) + 1U) % 3U);
+            cfg.theme.style = static_cast<core::ThemeStyle>(nxt);
+            engine_->set_owner_config(cfg, now_ms, true);
+        } else if (hit == 4) {
+            cfg.theme.ambient_turn_pulse = !cfg.theme.ambient_turn_pulse;
+            engine_->set_owner_config(cfg, now_ms, true);
+        } else if (hit == 5) {
+            settings_page_ = 1;
+        } else if (hit == 6) {
+            set_screen_mode(ScreenMode::MainLife, now_ms);
+        }
+        return;
+    }
+
+    if (settings_page_ == 1) {
+        core::DeviceOwnerConfig cfg = engine_->owner_config();
+        if (hit == 0) {
+            const uint8_t nxt = static_cast<uint8_t>((static_cast<uint8_t>(cfg.hw.rotation) + 1U) % 4U);
+            cfg.hw.rotation = static_cast<core::ScreenRotation>(nxt);
+            engine_->set_owner_config(cfg, now_ms, true);
+            rotation_changed_ = true;
+            last_rot_ = cfg.hw.rotation;
+            if (root_ != nullptr) lv_obj_invalidate(root_);
+        } else if (hit == 1) {
+            const uint16_t cur = cfg.hw.dim.dim_timeout_sec;
+            cfg.hw.dim.dim_timeout_sec = (cur == 0) ? 30U : ((cur <= 30U) ? 60U : ((cur <= 60U) ? 120U : 0U));
+            engine_->set_owner_config(cfg, now_ms, true);
+        } else if (hit == 2) {
+            const uint8_t nxt = static_cast<uint8_t>((static_cast<uint8_t>(cfg.hw.haptic_level) + 1U) % 3U);
+            cfg.hw.haptic_level = static_cast<core::HapticLevel>(nxt);
+            engine_->set_owner_config(cfg, now_ms, true);
+        } else if (hit == 3) {
+            cfg.hw.turn_alert_haptic = !cfg.hw.turn_alert_haptic;
+            engine_->set_owner_config(cfg, now_ms, true);
+        } else if (hit == 4) {
+            cfg.hw.rotary.invert_direction = !cfg.hw.rotary.invert_direction;
+            engine_->set_owner_config(cfg, now_ms, true);
+        } else if (hit == 5) {
+            cfg.hw.rotary.fast_spin_accel = !cfg.hw.rotary.fast_spin_accel;
+            engine_->set_owner_config(cfg, now_ms, true);
+        } else if (hit == 6) {
+            settings_page_ = 0;
+        } else if (hit == 7) {
+            settings_page_ = 2;
+            phone_setup_mode_ = true;
+        } else if (hit == 8) {
+            set_screen_mode(ScreenMode::Diagnostics, now_ms);
+        } else if (hit == 9) {
+            req_ota_check_ = true;
+            set_screen_mode(ScreenMode::OtaUpdate, now_ms);
+        } else if (hit == 10) {
+            set_screen_mode(ScreenMode::MainLife, now_ms);
+        }
+        return;
+    }
+
+    if (hit == 0) {
+        phone_setup_mode_ = false;
+        settings_page_ = 1;
+    }
+}
 } // namespace ui
