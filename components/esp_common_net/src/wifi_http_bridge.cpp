@@ -351,4 +351,127 @@ esp_err_t handle_ws(httpd_req_t* req) {
 #endif
 
 } // namespace
+
+bool WifiHttpBridge::start(core::CommanderEngine& engine, const hal::BoardCapabilities& caps, uint16_t port,
+                           hal::INvsStore* nvs, core::WifiOtaConfig* wifi_cfg,
+                           const core::OtaStatusSnapshot* ota_status, const char* ota_state,
+                           hal::IBoardHal* hal, uint8_t wifi_channel, uint8_t wifi_mode) {
+    engine_ = &engine;
+    caps_ = &caps;
+    g_ctx.engine = &engine;
+    g_ctx.caps = &caps;
+    g_ctx.nvs = nvs;
+    g_ctx.hal = hal;
+    g_ctx.wifi_channel = wifi_channel;
+    g_ctx.wifi_mode = wifi_mode;
+    g_ctx.wifi_cfg = wifi_cfg;
+    g_ctx.ota_status = ota_status;
+    g_ctx.ota_state = (ota_state && ota_state[0]) ? ota_state : "valid";
+
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.server_port = port;
+    cfg.max_uri_handlers = 16;
+
+    httpd_handle_t srv = nullptr;
+    if (httpd_start(&srv, &cfg) != ESP_OK) {
+        ESP_LOGE(kTag, "httpd_start failed");
+        return false;
+    }
+    server_ = srv;
+    g_ctx.server = srv;
+
+    static const httpd_uri_t uri_root = {
+        .uri = "/", .method = HTTP_GET, .handler = handle_index_get, .user_ctx = nullptr
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+        , .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+#endif
+    };
+    static const httpd_uri_t uri_info = {
+        .uri = "/api/device-info", .method = HTTP_GET, .handler = handle_device_info_get, .user_ctx = nullptr
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+        , .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+#endif
+    };
+    static const httpd_uri_t uri_log = {
+        .uri = "/api/log", .method = HTTP_GET, .handler = handle_log_get, .user_ctx = nullptr
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+        , .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+#endif
+    };
+    static const httpd_uri_t uri_owner_get = {
+        .uri = "/api/owner", .method = HTTP_GET, .handler = handle_owner_get, .user_ctx = nullptr
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+        , .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+#endif
+    };
+    static const httpd_uri_t uri_owner_post = {
+        .uri = "/api/owner", .method = HTTP_POST, .handler = handle_owner_post, .user_ctx = nullptr
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+        , .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+#endif
+    };
+    static const httpd_uri_t uri_wifi_get = {
+        .uri = "/api/wifi", .method = HTTP_GET, .handler = handle_wifi_get, .user_ctx = nullptr
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+        , .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+#endif
+    };
+    static const httpd_uri_t uri_wifi_post = {
+        .uri = "/api/wifi", .method = HTTP_POST, .handler = handle_wifi_post, .user_ctx = nullptr
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+        , .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+#endif
+    };
+    static const httpd_uri_t uri_ota_status = {
+        .uri = "/api/ota/status", .method = HTTP_GET, .handler = handle_ota_status_get, .user_ctx = nullptr
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+        , .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+#endif
+    };
+    static const httpd_uri_t uri_ota_check = {
+        .uri = "/api/ota/check", .method = HTTP_POST, .handler = handle_ota_check_post, .user_ctx = nullptr
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+        , .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+#endif
+    };
+    static const httpd_uri_t uri_ota_install = {
+        .uri = "/api/ota/install", .method = HTTP_POST, .handler = handle_ota_install_post, .user_ctx = nullptr
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+        , .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+#endif
+    };
+    static const httpd_uri_t uri_ota = {
+        .uri = "/api/ota", .method = HTTP_POST, .handler = handle_ota_post, .user_ctx = nullptr
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+        , .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+#endif
+    };
+    static const httpd_uri_t uri_diag = {
+        .uri = "/api/diag", .method = HTTP_GET, .handler = handle_diag_get, .user_ctx = nullptr
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+        , .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+#endif
+    };
+    httpd_register_uri_handler(srv, &uri_root);
+    httpd_register_uri_handler(srv, &uri_info);
+    httpd_register_uri_handler(srv, &uri_log);
+    httpd_register_uri_handler(srv, &uri_owner_get);
+    httpd_register_uri_handler(srv, &uri_owner_post);
+    httpd_register_uri_handler(srv, &uri_wifi_get);
+    httpd_register_uri_handler(srv, &uri_wifi_post);
+    httpd_register_uri_handler(srv, &uri_ota_status);
+    httpd_register_uri_handler(srv, &uri_ota_check);
+    httpd_register_uri_handler(srv, &uri_ota_install);
+    httpd_register_uri_handler(srv, &uri_ota);
+    httpd_register_uri_handler(srv, &uri_diag);
+
+#if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
+    static const httpd_uri_t uri_ws = {
+        .uri = "/ws", .method = HTTP_GET, .handler = handle_ws, .user_ctx = nullptr,
+        .is_websocket = true, .handle_ws_control_frames = false, .supported_subprotocol = nullptr
+    };
+    httpd_register_uri_handler(srv, &uri_ws);
+#endif
+    return true;
+}
 } // namespace esp_net
