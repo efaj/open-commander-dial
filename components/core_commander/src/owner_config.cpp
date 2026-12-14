@@ -102,4 +102,70 @@ void derive_arc_tag(const char* nickname, char out_tag[5]) {
     }
     out_tag[out] = '\0';
 }
+
+size_t encode_owner_config_blob(const DeviceOwnerConfig& cfg, std::span<uint8_t> out_buf) {
+    if (out_buf.size() < kOwnerConfigBlobSize) {
+        return 0;
+    }
+    std::fill_n(out_buf.data(), kOwnerConfigBlobSize, 0U);
+    uint8_t* b = out_buf.data();
+    size_t pos = 0;
+
+    // Header (6 B)
+    write_le32(b + pos, kOwnerBlobMagic); pos += 4;
+    b[pos++] = kOwnerBlobVersion;
+    b[pos++] = (cfg.profile_rev == 0) ? 1U : cfg.profile_rev;
+
+    // Identity & Theme (20 B)
+    char nick[13]{};
+    char tag[5]{};
+    sanitize_ascii_field(cfg.nickname, nick, 12, false);
+    sanitize_ascii_field(cfg.arc_tag, tag, 4, true);
+    if (tag[0] == '\0' && nick[0] != '\0') {
+        derive_arc_tag(nick, tag);
+    }
+    std::memcpy(b + pos, nick, 12); pos += 12;
+    std::memcpy(b + pos, tag, 4); pos += 4;
+    b[pos++] = (cfg.preferred_color_id < kMaxPaletteColors) ? cfg.preferred_color_id : kAutoColorId;
+    b[pos++] = static_cast<uint8_t>(cfg.theme.style);
+    b[pos++] = cfg.theme.ambient_turn_pulse ? 0x01U : 0x00U;
+    b[pos++] = static_cast<uint8_t>(cfg.active_deck_slot);
+
+    // Hardware QoL (8 B)
+    b[pos++] = static_cast<uint8_t>(cfg.hw.rotation);
+    b[pos++] = std::clamp<uint8_t>(cfg.hw.dim.active_brightness_pct, 40U, 100U);
+    b[pos++] = std::clamp<uint8_t>(cfg.hw.dim.dim_brightness_pct, 5U, 30U);
+    write_le16(b + pos, cfg.hw.dim.dim_timeout_sec); pos += 2;
+    b[pos++] = static_cast<uint8_t>(cfg.hw.haptic_level);
+    b[pos++] = static_cast<uint8_t>(
+        (cfg.hw.turn_alert_haptic ? 0x01U : 0x00U) |
+        (cfg.hw.rotary.invert_direction ? 0x02U : 0x00U) |
+        (cfg.hw.rotary.fast_spin_accel ? 0x04U : 0x00U));
+    b[pos++] = 0U;
+
+    // 6 Deck Presets (6 * 20 = 120 B)
+    for (uint8_t i = 0; i < kMaxDeckPresets; ++i) {
+        const DeckPreset& d = cfg.decks[i];
+        char dname[17]{};
+        sanitize_ascii_field(d.deck_name, dname, 16, false);
+        b[pos++] = static_cast<uint8_t>(
+            (d.used ? 0x01U : 0x00U) |
+            (d.partner_enabled ? 0x02U : 0x00U) |
+            (d.auto_cmdr_life ? 0x04U : 0x00U));
+        b[pos++] = static_cast<uint8_t>(d.mana_mask & 0x3FU);
+        b[pos++] = static_cast<uint8_t>(d.default_counter_focus);
+        std::memcpy(b + pos, dname, 16); pos += 16;
+        b[pos++] = 0U;
+    }
+
+    // Bytes 154..155: adc_trim_mv (int16 LE, -300..+300 mV)
+    const int16_t clamped_trim = std::clamp<int16_t>(cfg.hw.adc_trim_mv, -300, 300);
+    write_le16(b + pos, static_cast<uint16_t>(clamped_trim));
+    pos += 2;
+
+    // Bytes 156..181 reserved zero, trailing 2-byte CRC16-CCITT at 182..183
+    const uint16_t crc = calc_crc16_ccitt({b, kOwnerConfigBlobSize - 2});
+    write_le16(b + (kOwnerConfigBlobSize - 2), crc);
+    return kOwnerConfigBlobSize;
+}
 } // namespace core
