@@ -838,4 +838,115 @@ void CommanderEngine::reset_new_game(uint8_t seat_count, int16_t starting_life, 
     }
     dirty_sync_ = true;
 }
+
+void CommanderEngine::set_seat_ko(uint8_t seat, bool ko, bool manual_scoop, uint64_t now_ms) {
+    const uint8_t count = std::clamp(table_cfg_.seat_count, kMinSeats, kMaxSeats);
+    if (seat >= count || counters_[seat].is_ko == ko) {
+        return;
+    }
+    ensure_active_epoch();
+    if (event_log_ != nullptr) {
+        event_log_->flush_all(now_ms);
+    }
+    const bool prev_ko = counters_[seat].is_ko;
+    counters_[seat].is_ko = ko;
+    counters_[seat].stamp = next_stamp(counters_[seat].stamp);
+    if (!ko) {
+        clear_lethal_suppression_if_recovered(seat);
+    }
+    if (event_log_ != nullptr) {
+        if (ko) {
+            event_log_->record_discrete(LogEventKind::PlayerEliminated, seat, manual_scoop ? 1U : 0U,
+                                        prev_ko ? 1 : 0, 1, now_ms);
+        } else {
+            event_log_->record_discrete(LogEventKind::PlayerRevived, seat, 2U,
+                                        prev_ko ? 1 : 0, 0, now_ms);
+        }
+    }
+    if (ko && turn_.active_seat == seat && living_seat_count() >= 1) {
+        const uint8_t prev_turn_seat = turn_.active_seat;
+        const uint16_t ended_sec = live_turn_elapsed_sec(now_ms);
+        uint8_t next = static_cast<uint8_t>((turn_.active_seat + 1U) % count);
+        for (uint8_t tries = 0; tries < count; ++tries) {
+            if (!counters_[next].is_ko) {
+                break;
+            }
+            next = static_cast<uint8_t>((next + 1U) % count);
+        }
+        turn_.active_seat = next;
+        turn_.base_elapsed_sec = 0;
+        turn_.is_paused = false;
+        turn_.stamp = next_stamp(turn_.stamp);
+        local_turn_anchor_ms_ = now_ms;
+        if (storm_.count != 0) {
+            storm_.count = 0;
+            storm_.stamp = next_stamp(storm_.stamp);
+        }
+        if (event_log_ != nullptr) {
+            event_log_->record_discrete(LogEventKind::TurnPass, turn_.active_seat, prev_turn_seat,
+                                        static_cast<int16_t>(std::min<uint16_t>(ended_sec, 32767U)),
+                                        static_cast<int16_t>(turn_.active_seat), now_ms);
+        }
+    }
+    update_victory_state(now_ms);
+    checkpoint_dirty_ = true;
+    dirty_sync_ = true;
+}
+
+void CommanderEngine::dismiss_lethal_prompt(uint8_t seat) {
+    if (seat < kMaxSeats) {
+        lethal_suppressed_mask_ |= static_cast<uint8_t>(1U << seat);
+    }
+}
+
+void CommanderEngine::dismiss_victory() {
+    victory_dismissed_ = true;
+}
+
+bool CommanderEngine::consume_checkpoint_dirty() {
+    const bool v = checkpoint_dirty_;
+    checkpoint_dirty_ = false;
+    return v;
+}
+
+void CommanderEngine::clear_lethal_suppression_if_recovered(uint8_t seat) {
+    if (seat < kMaxSeats && !is_seat_at_lethal(seat)) {
+        lethal_suppressed_mask_ &= static_cast<uint8_t>(~(1U << seat));
+    }
+}
+
+void CommanderEngine::update_victory_state(uint64_t now_ms) {
+    const uint8_t count = std::clamp(table_cfg_.seat_count, kMinSeats, kMaxSeats);
+    if (count < kMinSeats) {
+        victory_latched_ = false;
+        victory_winner_seat_ = kNoSeat;
+        victory_dismissed_ = false;
+        return;
+    }
+    uint8_t living = 0;
+    uint8_t last_living = kNoSeat;
+    for (uint8_t s = 0; s < count; ++s) {
+        if (!counters_[s].is_ko) {
+            ++living;
+            last_living = s;
+        }
+    }
+    if (living <= 1U) {
+        const uint8_t winner = (living == 1U) ? last_living : kNoSeat;
+        if (!turn_.is_paused) {
+            turn_.base_elapsed_sec = live_turn_elapsed_sec(now_ms);
+            turn_.is_paused = true;
+            turn_.stamp = next_stamp(turn_.stamp);
+        }
+        if (!victory_latched_ || victory_winner_seat_ != winner) {
+            victory_latched_ = true;
+            victory_winner_seat_ = winner;
+            victory_dismissed_ = false;
+        }
+    } else {
+        victory_latched_ = false;
+        victory_winner_seat_ = kNoSeat;
+        victory_dismissed_ = false;
+    }
+}
 } // namespace core
