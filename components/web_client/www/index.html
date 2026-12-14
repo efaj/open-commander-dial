@@ -650,6 +650,134 @@ async function openOwnerSetup(){
 async function refreshDiag(){try{const r=await fetch(`/api/diag${pinQ()}`);if(r.ok){diagSt=await r.json();renderOwner();}}catch(_){}}
 async function bumpAdcTrim(d){if(!ownerCfg)return;ownerCfg.hw.adc_trim=Math.max(-300,Math.min(300,(ownerCfg.hw.adc_trim||0)+d));await saveOwnerSetup();await refreshDiag();}
 
+async function saveOwnerSetup(){
+  if(!ownerCfg)return;
+  ownMsg='Saving...';renderOwner();
+  try{
+    const r=await fetch(`/api/owner${pinQ()}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(ownerCfg)});
+    ownMsg=r.ok?'Saved to Dial NVS!':`Save failed (${r.status})`;
+  }catch(_){ownMsg='Save error';}
+  renderOwner();
+}
+
+async function saveWifiCfg(){
+  if(!wifiCfg)return;
+  ownMsg='Saving Wi-Fi...';renderOwner();
+  try{
+    const b={ssid:wifiCfg.ssid||'',manifest_url:wifiCfg.manifest_url||''};
+    if(wifiPw)b.password=wifiPw;
+    const r=await fetch(`/api/wifi${pinQ()}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+    if(r.ok){wifiCfg=await r.json();wifiPw='';ownMsg='Wi-Fi saved to NVS';}else ownMsg=`Wi-Fi failed (${r.status})`;
+  }catch(_){ownMsg='Wi-Fi error';}
+  renderOwner();
+}
+
+async function triggerOta(act){
+  const q=pinQ();ownMsg=act==='check'?'Checking GitHub...':'Installing OTA...';renderOwner();
+  try{
+    await fetch(`/api/ota/${act}${q}`,{method:'POST'});
+    for(let i=0;i<10;i++){
+      await new Promise(r=>setTimeout(r,350));
+      const rs=await fetch(`/api/ota/status${q}`);
+      if(rs.ok){otaSt=await rs.json();if(otaSt.status!==1&&otaSt.status!==4&&otaSt.status!==5)break;}
+    }
+    ownMsg=(otaSt&&otaSt.message)||'Done';
+  }catch(_){ownMsg='OTA error';}
+  renderOwner();
+}
+
+async function uploadOtaBin(){
+  if(!otaFile)return;
+  ownMsg='Uploading .bin...';renderOwner();
+  try{
+    const h={'Content-Type':'application/octet-stream'};
+    if(devInfo&&devInfo.chip)h['X-Target-Chip']=devInfo.chip;
+    const r=await fetch('/api/ota',{method:'POST',headers:h,body:otaFile});
+    ownMsg=r.ok?'Flashed! Rebooting...':`Upload failed (${r.status})`;
+  }catch(_){ownMsg='Upload error';}
+  renderOwner();
+}
+
+function renderOwner(){
+  const pane=$('paneOwn');pane.replaceChildren();
+  const top=ce('div','row jb');
+  top.append(ce('b','','Device & Owner Setup'),mb('pill sm','Back to Game',()=>setTab('pod')));pane.appendChild(top);
+  if(ownMsg){const m=ce('div','msub',ownMsg);m.style.color='#38bdf8';pane.appendChild(m);}
+  if(!ownerCfg)return;
+  const c=ownerCfg,hw=c.hw;
+
+  const mkSel=(l,opts,cur,fn)=>{
+    const f=ce('div','fld'),s=ce('select','inp');
+    opts.forEach(([v,t])=>{const o=ce('option','',t);o.value=String(v);if(Number(v)===Number(cur))o.selected=true;s.appendChild(o);});
+    s.onchange=e=>fn(Number(e.target.value));f.append(ce('span','lbl',l),s);return f;
+  };
+  const mkTg=(l,on,fn)=>mb('pill sm'+(on?' on':''),`${l}: ${on?'On':'Off'}`,()=>{fn(!on);renderOwner();});
+
+  const idBox=ce('div','own-sec'),g1=ce('div','grid2'),swF=ce('div','fld'),g2=ce('div','grid2'),pb=ce('div','fld');
+  g1.append(mkIn('Owner Nickname',c.nickname,12,v=>{c.nickname=v;}),mkIn('4-Char Arc Tag',c.arc_tag,4,v=>{c.arc_tag=v.toUpperCase();}));
+  swF.append(ce('span','lbl','Signature Color'),mkSwatches(c.color,col=>{c.color=col;renderOwner();},true));
+  pb.append(ce('span','lbl','Turn Rim'),mkTg('Ambient Pulse',c.pulse,v=>{c.pulse=v;}));
+  g2.append(mkSel('Theme Style',THEMES.map((t,i)=>[i,t]),c.theme,v=>{c.theme=v;}),pb);
+  idBox.append(g1,swF,g2);
+
+  const dBox=ce('div','own-sec'),dTop=ce('div','row wrap jb'),dTabs=ce('div','row wrap');
+  c.decks.forEach((dk,i)=>dTabs.appendChild(mb('pill sm'+(deckSel===i?' on':'')+(c.active_deck===i?' gold':''),`${i+1}${dk.used?'·'+(dk.name||'Deck').slice(0,5):''}`,()=>{deckSel=i;renderOwner();})));
+  dTop.append(ce('b','','Deck Presets'),dTabs);
+  const dk=c.decks[deckSel],dg=ce('div','grid2'),dm=ce('div','row wrap jb'),dt=ce('div','row wrap');
+  dg.append(mkIn(`Slot ${deckSel+1} Deck Name`,dk.name,16,v=>{dk.name=v;if(v.trim())dk.used=true;}),mkSel('Default Counter',DFOCUS,dk.focus,v=>{dk.focus=v;}));
+  dm.append(mkMana(dk.mana,nm=>{dk.mana=nm;renderOwner();}));
+  const isAct=(c.active_deck===deckSel);
+  dt.append(
+    mkTg('Used',dk.used,v=>{dk.used=v;if(!v&&c.active_deck===deckSel)c.active_deck=-1;}),
+    mkTg('Partner',dk.partner,v=>{dk.partner=v;}),mkTg('Auto Life',dk.auto,v=>{dk.auto=v;}),
+    mb('pill sm'+(isAct?' gold':' pri'),isAct?'Unload Deck':'Load Active',()=>{if(!dk.used&&!isAct)dk.used=true;c.active_deck=isAct?-1:deckSel;send({op:'load_deck',slot:c.active_deck});renderOwner();})
+  );
+  dBox.append(dTop,dg,dm,dt);
+
+  const hBox=ce('div','own-sec'),hg=ce('div','grid2'),ht=ce('div','row wrap');
+  hg.append(
+    mkSel('Screen Rotation',ROTS.map((r,i)=>[i,r]),hw.rot,v=>{hw.rot=v;}),
+    mkSel('Idle Dim Timeout',[[0,'Off'],[30,'30s'],[60,'60s'],[120,'120s']],hw.timeout,v=>{hw.timeout=v;}),
+    mkSel('Active Brightness',[[50,'50%'],[70,'70%'],[85,'85%'],[100,'100%']],hw.bright,v=>{hw.bright=v;}),
+    mkSel('Dim Brightness',[[5,'5%'],[10,'10%'],[15,'15%'],[25,'25%']],hw.dim,v=>{hw.dim=v;}),
+    mkSel('Haptics',HAPS.map((h,i)=>[i,h]),hw.haptic,v=>{hw.haptic=v;})
+  );
+  ht.append(mkTg('Turn Alert Buzz',hw.buzz,v=>{hw.buzz=v;}),mkTg('Invert Knob',hw.invert,v=>{hw.invert=v;}),mkTg('Fast Spin Accel',hw.accel,v=>{hw.accel=v;}));
+  hBox.append(ce('b','','Hardware Preferences'),hg,ht);
+
+  const act=ce('div','row');act.style.justifyContent='flex-end';
+  act.appendChild(mb('pill pri','Save to Dial',saveOwnerSetup));
+
+  const wBox=ce('div','own-sec'),wTop=ce('div','row wrap jb');
+  wTop.append(ce('b','','Wi-Fi & Firmware Update'),ce('span','msub',devInfo?`v${devInfo.fw_version||'?'} · ${devInfo.board_id} (${devInfo.chip}/${devInfo.isa}) · ${devInfo.ota_state||'valid'}`:''));
+  wBox.appendChild(wTop);
+  if(wifiCfg){
+    const wg=ce('div','grid2');
+    wg.append(mkIn('Wi-Fi SSID',wifiCfg.ssid,32,v=>{wifiCfg.ssid=v;}),mkIn(wifiCfg.has_password?'Wi-Fi Pass (set)':'Wi-Fi Password',wifiPw,64,v=>{wifiPw=v;}));
+    wBox.append(wg,mkIn('OTA Manifest URL',wifiCfg.manifest_url,191,v=>{wifiCfg.manifest_url=v;}));
+  }
+  const oRow=ce('div','row wrap');
+  oRow.append(mb('pill sm','Save Wi-Fi',saveWifiCfg),mb('pill sm pri','Check GitHub for Updates',()=>triggerOta('check')));
+  if(otaSt&&otaSt.status===3)oRow.appendChild(mb('pill sm gold',`Install v${otaSt.remote}`,()=>triggerOta('install')));
+  wBox.appendChild(oRow);
+  if(otaSt&&otaSt.message)wBox.appendChild(ce('div','msub',`OTA: ${otaSt.message}${otaSt.progress?` (${otaSt.progress}%)`:''}`));
+  const uRow=ce('div','row wrap jb'),fi=ce('input');
+  fi.type='file';fi.accept='.bin';fi.style.fontSize='11px';fi.onchange=e=>{otaFile=e.target.files&&e.target.files[0]||null;};
+  uRow.append(fi,mb('pill sm','Upload .bin',uploadOtaBin));wBox.appendChild(uRow);
+
+  const dgBox=ce('div','own-sec'),dgTop=ce('div','row wrap jb');
+  dgTop.append(ce('b','','Hardware Diagnostics'),mb('pill sm','Refresh Diag',refreshDiag));dgBox.appendChild(dgTop);
+  if(diagSt){
+    dgBox.append(
+      ce('div','msub',`VBAT: ${diagSt.raw_mv}mV raw / ${diagSt.filt_mv}mV filt (${diagSt.soc}% · trim ${diagSt.trim_mv>=0?'+':''}${diagSt.trim_mv}mV)`),
+      ce('div','msub',`Rotary: +${diagSt.cw}/-${diagSt.ccw} (glitches ${diagSt.glitches}) · Touch: (${diagSt.raw_x},${diagSt.raw_y}) -> (${diagSt.rot_x},${diagSt.rot_y})`),
+      ce('div','msub',`Wi-Fi Ch ${diagSt.ch} · Min Free RAM ${diagSt.min_ram} B`)
+    );
+    const tb=ce('div','row wrap');tb.append(mb('pill sm','ADC Trim -10mV',()=>bumpAdcTrim(-10)),mb('pill sm','ADC Trim +10mV',()=>bumpAdcTrim(10)));dgBox.appendChild(tb);
+  }
+  pane.append(idBox,dBox,hBox,act,wBox,dgBox);
+}
+
 </script>
 </body>
 </html>
