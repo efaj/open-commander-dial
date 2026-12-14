@@ -168,4 +168,112 @@ SimCliOpts parse_cli_args(int argc, char** argv) {
     if (!o.host_explicit && o.seat == 0) o.is_host = true;
     return o;
 }
+
+void apply_demo_options(const SimCliOpts& opt, core::CommanderEngine& engine, uint64_t t0) {
+    if (opt.demo_owner || opt.cli_theme >= 0 || opt.cli_rot >= 0) {
+        core::DeviceOwnerConfig cfg = engine.owner_config();
+        if (opt.demo_owner) {
+            std::snprintf(cfg.nickname, sizeof(cfg.nickname), "Emmanuel");
+            std::snprintf(cfg.arc_tag, sizeof(cfg.arc_tag), "EMMA");
+            cfg.preferred_color_id = 4;
+            cfg.theme.ambient_turn_pulse = true;
+            cfg.decks[0].used = true;
+            std::snprintf(cfg.decks[0].deck_name, sizeof(cfg.decks[0].deck_name), "Tasigur");
+            cfg.decks[0].mana_mask = core::kManaU | core::kManaB | core::kManaG;
+            cfg.decks[0].default_counter_focus = core::FieldKind::Experience;
+            cfg.active_deck_slot = 0;
+            engine.set_guest_seat_profile(1, "Saorla", "SAOR", 0, "Kinnan", core::kManaU | core::kManaG, t0);
+            engine.set_guest_seat_profile(2, "Marcus", "MARC", 2, "Edgar",
+                                          core::kManaW | core::kManaB | core::kManaR, t0);
+            engine.set_guest_seat_profile(3, "Elena", "ELEN", 1, "Prosper", core::kManaB | core::kManaR, t0);
+        }
+        if (opt.cli_theme >= 0) cfg.theme.style = static_cast<core::ThemeStyle>(opt.cli_theme);
+        if (opt.cli_rot >= 0) cfg.hw.rotation = static_cast<core::ScreenRotation>(opt.cli_rot);
+        engine.set_owner_config(cfg, t0, false);
+    }
+    if (opt.demo_chips) {
+        engine.toggle_monarch(opt.seat, t0);
+        engine.adjust_counter(opt.seat, core::FieldKind::Poison, 3, t0);
+        engine.adjust_counter(opt.seat, core::FieldKind::Energy, 5, t0);
+        engine.adjust_counter(opt.seat, core::FieldKind::Experience, 2, t0);
+        engine.adjust_counter(opt.seat, core::FieldKind::TaxPrimary, 1, t0);
+        engine.cycle_day_night(t0);
+    }
+}
+
+void init_lvgl_display(uint16_t res, bool has_psram,
+                       std::vector<uint16_t>& draw_buf1, std::vector<uint16_t>& draw_buf2) {
+    lv_init();
+    g_fb.w = res;
+    g_fb.h = res;
+    g_fb.pixels.assign(static_cast<size_t>(res) * res, 0);
+
+    lv_display_t* disp = lv_display_create(res, res);
+    lv_display_set_flush_cb(disp, lvgl_flush_cb);
+    if (!has_psram) {
+        draw_buf1.resize(static_cast<size_t>(res) * 20U);
+        lv_display_set_buffers(disp, draw_buf1.data(), nullptr,
+                               draw_buf1.size() * sizeof(uint16_t), LV_DISPLAY_RENDER_MODE_PARTIAL);
+    } else {
+        draw_buf1.resize(static_cast<size_t>(res) * res);
+        draw_buf2.resize(static_cast<size_t>(res) * res);
+        lv_display_set_buffers(disp, draw_buf1.data(), draw_buf2.data(),
+                               draw_buf1.size() * sizeof(uint16_t), LV_DISPLAY_RENDER_MODE_PARTIAL);
+    }
+}
+
+void log_qr_url(const sim::PosixWsServer& ws_server, const std::string& advertise_ip, uint16_t pod_id) {
+    if (pod_id != 0) {
+        std::printf("Host HTTP/WS listening on 0.0.0.0:%u -> QR URL: http://%s:%u/?pin=%04u\n",
+                    ws_server.bound_port(), advertise_ip.c_str(), ws_server.bound_port(), pod_id);
+    } else {
+        std::printf("Host HTTP/WS listening on 0.0.0.0:%u -> QR URL: http://%s:%u/\n",
+                    ws_server.bound_port(), advertise_ip.c_str(), ws_server.bound_port());
+    }
+    std::fflush(stdout);
+}
+
+bool drain_udp_packets(sim::UdpPeerTransport& transport, core::CommanderEngine& engine, uint64_t now_ms) {
+    bool push_ws_state = false;
+    uint8_t rx_buf[wire::kMaxWirePacketSize];
+    uint8_t mac[6]{};
+    for (int burst = 0; burst < 16; ++burst) {
+        const size_t rlen = transport.poll_receive(rx_buf, mac);
+        if (rlen == 0) break;
+        wire::PacketType pt{};
+        uint16_t pkt_pod = 0;
+        uint8_t pkt_ver = 0;
+        const wire::InspectResult ir = wire::inspect_packet({rx_buf, rlen}, pt, pkt_pod, pkt_ver);
+        if (ir == wire::InspectResult::VersionMismatch) {
+            if (pkt_pod == engine.pod_id() || pkt_pod == 0U || engine.pod_id() == 0U) {
+                engine.report_protocol_mismatch(pkt_ver, now_ms);
+                push_ws_state = true;
+            }
+            continue;
+        }
+        if (ir != wire::InspectResult::Ok) continue;
+        engine.observe_nearby_pod(pkt_pod, transport.current_channel(), now_ms);
+        if (pkt_pod != engine.pod_id()) continue;
+
+        if (pt == wire::PacketType::StateSync) {
+            core::StateSnapshot snap{};
+            if (wire::decode_state_sync({rx_buf, rlen}, snap)) {
+                push_ws_state |= engine.apply_remote_sync(snap, now_ms);
+            }
+        } else if (pt == wire::PacketType::Beacon) {
+            core::BeaconInfo b{};
+            if (wire::decode_beacon({rx_buf, rlen}, b)) engine.apply_remote_beacon(b, now_ms);
+        } else if (pt == wire::PacketType::Hello) {
+            core::HelloInfo h{};
+            if (wire::decode_hello({rx_buf, rlen}, h)) engine.apply_remote_hello(h, now_ms);
+        } else if (pt == wire::PacketType::SeatProfile) {
+            wire::SeatProfileWireMsg pm{};
+            if (wire::decode_seat_profile({rx_buf, rlen}, pm) && pm.sender_node_id != engine.node_id()) {
+                push_ws_state |= engine.apply_remote_seat_profile(
+                    pm.seat_index, pm.profile, pm.sender_is_host, now_ms);
+            }
+        }
+    }
+    return push_ws_state;
+}
 } // namespace
