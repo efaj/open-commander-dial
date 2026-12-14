@@ -1522,4 +1522,114 @@ void CommanderUi::update_idle_auto_revert(uint64_t now_ms) {
         sync_focus_hint();
     }
 }
+
+void CommanderUi::handle_input(uint64_t now_ms) {
+    const hal::InputSnapshot in = hal_->poll_input();
+    const auto& caps = hal_->capabilities();
+    const auto& hw = engine_->owner_config().hw;
+
+    int32_t tx = static_cast<int32_t>(in.touch_x);
+    int32_t ty = static_cast<int32_t>(in.touch_y);
+    map_touch_to_logical(hw.rotation, caps.screen_width, caps.screen_height,
+                         in.touch_x, in.touch_y, tx, ty);
+    if (in.touch_pressed) {
+        last_raw_tx_ = static_cast<int32_t>(in.touch_x);
+        last_raw_ty_ = static_cast<int32_t>(in.touch_y);
+        last_rot_tx_ = tx;
+        last_rot_ty_ = ty;
+    }
+
+    const bool touch_down_edge = in.touch_pressed && !prev_touch_pressed_;
+    const bool btn_down_edge = in.button_pressed && !prev_button_pressed_;
+    prev_touch_pressed_ = in.touch_pressed;
+
+    if (wake_swallow_touch_) {
+        if (!in.touch_pressed) {
+            wake_swallow_touch_ = false;
+            touch_state_ = TouchGestureState::Idle;
+        }
+        prev_button_pressed_ = in.button_pressed;
+        return;
+    }
+
+    if (is_dimmed_) {
+        if (in.encoder_delta != 0 || touch_down_edge || btn_down_edge) {
+            is_dimmed_ = false;
+            last_activity_ms_ = now_ms;
+            set_backlight_if_changed(hw.dim.active_brightness_pct);
+            if (in.touch_pressed) {
+                wake_swallow_touch_ = true;
+                touch_state_ = TouchGestureState::Idle;
+            }
+        }
+        prev_button_pressed_ = in.button_pressed;
+        return;
+    }
+
+    if (hw.dim.dim_timeout_sec > 0 &&
+        !in.touch_pressed && in.encoder_delta == 0 && !in.button_pressed &&
+        !rng_overlay_active_ &&
+        (now_ms - last_activity_ms_) >= static_cast<uint64_t>(hw.dim.dim_timeout_sec) * 1000ULL) {
+        is_dimmed_ = true;
+        set_backlight_if_changed(hw.dim.dim_brightness_pct);
+        prev_button_pressed_ = in.button_pressed;
+        return;
+    }
+
+    // Check for newly arrived RNG sync/trigger before processing inputs
+    if (engine_->game_epoch() != last_seen_rng_epoch_) {
+        if (last_seen_rng_epoch_ == 0 || engine_->table_rng().stamp == 0) {
+            last_seen_rng_epoch_ = engine_->game_epoch();
+            last_seen_rng_stamp_ = engine_->table_rng().stamp;
+        } else {
+            last_seen_rng_epoch_ = engine_->game_epoch();
+        }
+    }
+    const auto& rng = engine_->table_rng();
+    if (rng.stamp != last_seen_rng_stamp_) {
+        last_seen_rng_stamp_ = rng.stamp;
+        if (rng.kind != core::RngKind::None) {
+            open_rng_overlay(now_ms, in.touch_pressed);
+        }
+    }
+
+    if (handle_rng_overlay_input(in, tx, ty, now_ms)) {
+        return;
+    }
+
+    // Consume inputs to dismiss Victory overlay when open on top layer
+    if (engine_->is_victory_active()) {
+        if (in.encoder_delta != 0 || touch_down_edge || btn_down_edge) {
+            engine_->dismiss_victory();
+            last_activity_ms_ = now_ms;
+            emit_haptic(hal::HapticEffect::TickLight);
+            if (in.touch_pressed) {
+                wake_swallow_touch_ = true;
+                touch_state_ = TouchGestureState::Idle;
+            }
+            prev_button_pressed_ = in.button_pressed;
+            return;
+        }
+    }
+
+    if (in.encoder_delta != 0) {
+        const int16_t raw_steps = hw.rotary.invert_direction
+                                      ? static_cast<int16_t>(-in.encoder_delta)
+                                      : in.encoder_delta;
+        int16_t steps = raw_steps;
+        if (hw.rotary.fast_spin_accel &&
+            (mode_ == ScreenMode::MainLife || mode_ == ScreenMode::CmdrDamage || mode_ == ScreenMode::Counters)) {
+            if (has_prev_detent_ && (now_ms - last_detent_ms_) < 35ULL) {
+                steps = static_cast<int16_t>(raw_steps * 5);
+            }
+        }
+        has_prev_detent_ = true;
+        last_detent_ms_ = now_ms;
+        apply_rotary_steps(steps, now_ms);
+    }
+
+    handle_bezel_button(in, now_ms);
+    handle_touch_gesture(in, tx, ty, now_ms);
+    update_idle_auto_revert(now_ms);
+}
 } // namespace ui
