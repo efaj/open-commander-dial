@@ -626,4 +626,123 @@ size_t format_owner_config_json(const core::DeviceOwnerConfig& cfg, std::span<ch
     return pos;
 }
 
+bool apply_owner_config_json(core::DeviceOwnerConfig& io_cfg, std::string_view json) {
+    if (json.find('{') == std::string_view::npos) {
+        return false;
+    }
+    core::DeviceOwnerConfig next = io_cfg;
+    bool touched = false;
+
+    char sbuf[24]{};
+    int32_t iv = 0;
+    bool bv = false;
+
+    // Parse top-level keys only before "hw" / "decks" by extracting top-level or full scan where keys are unique
+    if (extract_json_str(json, "nickname", sbuf, sizeof(sbuf))) {
+        core::sanitize_ascii_field(sbuf, next.nickname, 12, false);
+        touched = true;
+    }
+    if (extract_json_str(json, "arc_tag", sbuf, sizeof(sbuf))) {
+        core::sanitize_ascii_field(sbuf, next.arc_tag, 4, true);
+        touched = true;
+    }
+    if (extract_json_int(json, "color", iv)) {
+        next.preferred_color_id = (iv >= 0 && iv < core::kMaxPaletteColors)
+                                      ? static_cast<uint8_t>(iv)
+                                      : core::kAutoColorId;
+        touched = true;
+    }
+    if (extract_json_int(json, "theme", iv)) {
+        next.theme.style = static_cast<core::ThemeStyle>(std::clamp<int32_t>(iv, 0, 2));
+        touched = true;
+    }
+    if (extract_json_bool(json, "pulse", bv)) {
+        next.theme.ambient_turn_pulse = bv;
+        touched = true;
+    }
+    if (extract_json_int(json, "active_deck", iv)) {
+        next.active_deck_slot = (iv >= 0 && iv < static_cast<int32_t>(core::kMaxDeckPresets))
+                                    ? static_cast<int8_t>(iv)
+                                    : -1;
+        touched = true;
+    }
+
+    std::string_view hw_obj;
+    if (extract_json_object_slice(json, "hw", hw_obj)) {
+        if (extract_json_int(hw_obj, "rot", iv)) {
+            next.hw.rotation = static_cast<core::ScreenRotation>(std::clamp<int32_t>(iv, 0, 3));
+            touched = true;
+        }
+        if (extract_json_int(hw_obj, "bright", iv)) {
+            next.hw.dim.active_brightness_pct = static_cast<uint8_t>(std::clamp<int32_t>(iv, 40, 100));
+            touched = true;
+        }
+        if (extract_json_int(hw_obj, "dim", iv)) {
+            next.hw.dim.dim_brightness_pct = static_cast<uint8_t>(std::clamp<int32_t>(iv, 5, 30));
+            touched = true;
+        }
+        if (extract_json_int(hw_obj, "timeout", iv)) {
+            next.hw.dim.dim_timeout_sec = static_cast<uint16_t>(std::clamp<int32_t>(iv, 0, 3600));
+            touched = true;
+        }
+        if (extract_json_int(hw_obj, "haptic", iv)) {
+            next.hw.haptic_level = static_cast<core::HapticLevel>(std::clamp<int32_t>(iv, 0, 2));
+            touched = true;
+        }
+        if (extract_json_bool(hw_obj, "buzz", bv)) {
+            next.hw.turn_alert_haptic = bv;
+            touched = true;
+        }
+        if (extract_json_bool(hw_obj, "invert", bv)) {
+            next.hw.rotary.invert_direction = bv;
+            touched = true;
+        }
+        if (extract_json_bool(hw_obj, "accel", bv)) {
+            next.hw.rotary.fast_spin_accel = bv;
+            touched = true;
+        }
+        if (extract_json_int(hw_obj, "adc_trim", iv)) {
+            next.hw.adc_trim_mv = static_cast<int16_t>(std::clamp<int32_t>(iv, -300, 300));
+            touched = true;
+        }
+    }
+
+    std::string_view decks_arr;
+    if (extract_json_array_slice(json, "decks", decks_arr)) {
+        size_t pos = 0;
+        for (uint8_t i = 0; i < core::kMaxDeckPresets; ++i) {
+            const size_t open = decks_arr.find('{', pos);
+            if (open == std::string_view::npos) break;
+            const size_t close = decks_arr.find('}', open);
+            if (close == std::string_view::npos) break;
+            const std::string_view d_obj = decks_arr.substr(open, close - open + 1U);
+            pos = close + 1U;
+
+            auto& d = next.decks[i];
+            if (extract_json_bool(d_obj, "used", bv)) d.used = bv;
+            if (extract_json_str(d_obj, "name", sbuf, sizeof(sbuf))) {
+                core::sanitize_ascii_field(sbuf, d.deck_name, 16, false);
+            }
+            if (extract_json_int(d_obj, "mana", iv)) {
+                d.mana_mask = static_cast<uint8_t>(std::clamp<int32_t>(iv, 0, 63));
+            }
+            if (extract_json_bool(d_obj, "partner", bv)) d.partner_enabled = bv;
+            if (extract_json_bool(d_obj, "auto", bv)) d.auto_cmdr_life = bv;
+            if (extract_json_int(d_obj, "focus", iv)) {
+                d.default_counter_focus = static_cast<core::FieldKind>(std::clamp<int32_t>(iv, 0, 17));
+            }
+            touched = true;
+        }
+    }
+
+    if (!touched) {
+        return false;
+    }
+    if (next.active_deck_slot >= 0 && !next.decks[next.active_deck_slot].used) {
+        next.active_deck_slot = -1;
+    }
+    io_cfg = next;
+    return true;
+}
+
 } // namespace web
