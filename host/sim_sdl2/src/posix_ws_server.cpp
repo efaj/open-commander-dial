@@ -333,4 +333,110 @@ void PosixWsServer::broadcast_logs(const core::CommanderEngine& engine) {
         ++cur;
     }
 }
+
+bool PosixWsServer::handle_ws_upgrade(Client& c, std::string_view req, size_t hdr_end,
+                                      std::string_view target, core::CommanderEngine& engine, uint64_t now_ms) {
+    const size_t ws_pos = find_ci(req.substr(0, hdr_end), "Sec-WebSocket-Key:");
+    size_t kstart = ws_pos + 18;
+    while (kstart < hdr_end && req[kstart] == ' ') ++kstart;
+    const size_t kend = req.find("\r\n", kstart);
+    const std::string accept = ws_accept_key(req.substr(kstart, kend - kstart));
+
+    char resp[256];
+    const int rlen = std::snprintf(
+        resp, sizeof(resp),
+        "HTTP/1.1 101 Switching Protocols\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        "Sec-WebSocket-Accept: %s\r\n\r\n",
+        accept.c_str());
+    send_all(c.fd, resp, static_cast<size_t>(rlen));
+
+    c.is_ws = true;
+    c.rx_buf.erase(c.rx_buf.begin(), c.rx_buf.begin() + static_cast<ptrdiff_t>(hdr_end + 4));
+
+    uint16_t provided_pin = 0;
+    const bool has_pin = parse_pin_param(target, provided_pin);
+    if (engine.pod_id() != 0 && (!has_pin || provided_pin != engine.pod_id())) {
+        c.authed = false;
+        send_ws_close(c.fd, 4003);
+        close(c.fd);
+        c.fd = -1;
+        return false;
+    }
+    c.authed = true;
+
+    char json_buf[3072];
+    const size_t n = web::format_state_json(engine, now_ms, json_buf);
+    if (n > 0) send_ws_text(c.fd, json_buf, n);
+    return false;
+}
+
+bool PosixWsServer::handle_api_owner(Client& c, std::string_view req, size_t hdr_end, std::string_view method,
+                                     std::string_view target, core::CommanderEngine& engine, uint64_t now_ms) {
+    if (!check_pin_or_forbid(c.fd, target, engine)) return false;
+
+    bool mutated = false;
+    if (method == "POST") {
+        const size_t content_len = parse_content_length(req.substr(0, hdr_end));
+        if (content_len > 4096U) {
+            static constexpr char kTooBig[] =
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            send_all(c.fd, kTooBig, sizeof(kTooBig) - 1);
+            close(c.fd);
+            c.fd = -1;
+            return false;
+        }
+        if (req.size() < hdr_end + 4 + content_len) return false;
+        core::DeviceOwnerConfig cfg = engine.owner_config();
+        if (!web::apply_owner_config_json(cfg, req.substr(hdr_end + 4, content_len))) {
+            static constexpr char kBadReq[] =
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 18\r\n"
+                "Connection: close\r\n\r\n{\"error\":\"bad_cfg\"}";
+            send_all(c.fd, kBadReq, sizeof(kBadReq) - 1);
+            close(c.fd);
+            c.fd = -1;
+            return false;
+        }
+        engine.set_owner_config(cfg, now_ms, true);
+        if (hal_ != nullptr) hal_->set_battery_trim_mv(engine.owner_config().hw.adc_trim_mv);
+        mutated = true;
+    }
+
+    char owner_buf[2048];
+    const size_t n = web::format_owner_config_json(engine.owner_config(), owner_buf);
+    send_http_json(c.fd, owner_buf, n);
+    close(c.fd);
+    c.fd = -1;
+    return mutated;
+}
+
+void PosixWsServer::handle_api_diag(Client& c, std::string_view target,
+                                    const core::CommanderEngine& engine, const hal::BoardCapabilities& caps) {
+    if (!check_pin_or_forbid(c.fd, target, engine)) return;
+
+    hal::BoardDiagSnapshot d = hal_ ? hal_->diag_snapshot() : hal::BoardDiagSnapshot{};
+    d.adc_trim_mv = engine.owner_config().hw.adc_trim_mv;
+    const auto rot = engine.owner_config().hw.rotation;
+    const uint16_t w = caps.screen_width ? caps.screen_width : 360U;
+    const uint16_t h = caps.screen_height ? caps.screen_height : 360U;
+    if (rot == core::ScreenRotation::Rot90) {
+        d.rot_touch_x = d.raw_touch_y;
+        d.rot_touch_y = static_cast<uint16_t>((w > d.raw_touch_x) ? (w - 1U - d.raw_touch_x) : 0U);
+    } else if (rot == core::ScreenRotation::Rot180) {
+        d.rot_touch_x = static_cast<uint16_t>((w > d.raw_touch_x) ? (w - 1U - d.raw_touch_x) : 0U);
+        d.rot_touch_y = static_cast<uint16_t>((h > d.raw_touch_y) ? (h - 1U - d.raw_touch_y) : 0U);
+    } else if (rot == core::ScreenRotation::Rot270) {
+        d.rot_touch_x = static_cast<uint16_t>((h > d.raw_touch_y) ? (h - 1U - d.raw_touch_y) : 0U);
+        d.rot_touch_y = d.raw_touch_x;
+    } else {
+        d.rot_touch_x = d.raw_touch_x;
+        d.rot_touch_y = d.raw_touch_y;
+    }
+    char dbuf[512];
+    const size_t n = web::format_diag_json(d, wifi_ch_, wifi_mode_, dbuf);
+    send_http_json(c.fd, dbuf, n);
+    close(c.fd);
+    c.fd = -1;
+}
 } // namespace sim
