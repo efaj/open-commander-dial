@@ -20,10 +20,13 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      statuses: write
     outputs:
       release_created: ${{ steps.rp.outputs.release_created }}
       tag_name: ${{ steps.rp.outputs.tag_name }}
       version: ${{ steps.rp.outputs.version }}
+      pr_sha: ${{ steps.find_pr.outputs.pr_sha }}
+      pr_number: ${{ steps.find_pr.outputs.pr_number }}
     steps:
       - name: Run release-please
         id: rp
@@ -31,6 +34,69 @@ jobs:
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+      - name: Locate open release PR and mark presubmit pending
+        id: find_pr
+        if: steps.rp.outputs.release_created != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PR_SHA="$(
+            gh pr list --repo "${GITHUB_REPOSITORY}" --state open --json number,headRefName,headRefOid | python3 - <<'PYEOF'
+          import json, os, sys
+          prs = json.load(sys.stdin)
+          match = next((p for p in prs if p.get("headRefName", "").startswith("release-please--branches--main")), None)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              if match:
+                  fh.write(f"pr_number={match['number']}\n")
+                  fh.write(f"pr_sha={match['headRefOid']}\n")
+                  print(match["headRefOid"])
+              else:
+                  fh.write("pr_number=\n")
+                  fh.write("pr_sha=\n")
+          PYEOF
+          )"
+          if [ -n "$PR_SHA" ]; then
+            RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${PR_SHA}" \
+              -f state="pending" \
+              -f target_url="${RUN_URL}" \
+              -f description="Running reusable CI presubmits on release PR" \
+              -f context="CI / Release PR Validation"
+          fi
+
+  validate-release-pr:
+    needs: release-please
+    if: needs.release-please.outputs.release_created != 'true' && needs.release-please.outputs.pr_sha != ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.release-please.outputs.pr_sha }}
+
+  report-release-pr-status:
+    needs: [release-please, validate-release-pr]
+    if: always() && needs.release-please.outputs.release_created != 'true' && needs.release-please.outputs.pr_sha != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Report CI presubmit status on release PR
+        run: |
+          set -euo pipefail
+          STATE="failure"
+          DESC="Release PR presubmits failed"
+          if [ "${{ needs.validate-release-pr.result }}" = "success" ]; then
+            STATE="success"
+            DESC="Release PR presubmits passed"
+          fi
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${{ needs.release-please.outputs.pr_sha }}" \
+            -f state="${STATE}" \
+            -f target_url="${RUN_URL}" \
+            -f description="${DESC}" \
+            -f context="CI / Release PR Validation"
 
   build-firmware:
     needs: release-please

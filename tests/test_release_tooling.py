@@ -115,12 +115,15 @@ def test_release_please_and_workflows():
 
     rel_txt = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "googleapis/release-please-action@v5" in rel_txt
+    assert "validate-release-pr" in rel_txt
+    assert "CI / Release PR Validation" in rel_txt
     assert "espressif/idf:v6.1.1" in rel_txt
     assert "actions/deploy-pages@v4" in rel_txt
     assert "OPEN_DIAL_GITHUB_REPO" in rel_txt
     assert "owner/open-commander-dial" in rel_txt
 
     ci_txt = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "workflow_call:" in ci_txt
     assert "-fsanitize=address,undefined" in ci_txt
     assert "espressif/idf:v6.1.1" in ci_txt
     assert "OPEN_DIAL_GITHUB_REPO" in ci_txt
