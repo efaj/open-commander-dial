@@ -42,10 +42,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          PR_JSON="$(gh pr list --repo "${GITHUB_REPOSITORY}" --state open --json number,headRefName,headRefOid)"
           PR_SHA="$(
-            gh pr list --repo "${GITHUB_REPOSITORY}" --state open --json number,headRefName,headRefOid | python3 - <<'PYEOF'
-          import json, os, sys
-          prs = json.load(sys.stdin)
+            PR_JSON="${PR_JSON}" python3 - <<'PYEOF'
+          import json, os
+          prs = json.loads(os.environ["PR_JSON"])
           match = next((p for p in prs if p.get("headRefName", "").startswith("release-please--branches--main")), None)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               if match:
