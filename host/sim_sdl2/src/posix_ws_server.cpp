@@ -3,11 +3,13 @@
 #include "web/web_assets.hpp"
 
 #include <arpa/inet.h>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <string>
 #include <string_view>
@@ -105,14 +107,25 @@ std::string ws_accept_key(std::string_view client_key) {
     return base64_encode(digest, 20);
 }
 
-void send_all(int fd, const void* data, size_t len) {
+bool send_all(int fd, const void* data, size_t len) {
     const uint8_t* p = static_cast<const uint8_t*>(data);
     size_t sent = 0;
+    int stalls = 0;
     while (sent < len) {
         const ssize_t n = send(fd, p + sent, len - sent, MSG_NOSIGNAL);
-        if (n <= 0) break;
-        sent += static_cast<size_t>(n);
+        if (n > 0) {
+            sent += static_cast<size_t>(n);
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && stalls < 20) {
+            pollfd pfd{fd, POLLOUT, 0};
+            (void)poll(&pfd, 1, 5);
+            ++stalls;
+            continue;
+        }
+        return false;
     }
+    return true;
 }
 
 bool parse_uint_query_param(std::string_view target, std::string_view key, uint32_t& out_val) {
@@ -261,7 +274,7 @@ void PosixWsServer::stop() {
     }
 }
 
-void PosixWsServer::send_ws_text(int fd, const char* data, size_t len) {
+bool PosixWsServer::send_ws_text(int fd, const char* data, size_t len) {
     uint8_t hdr[4]{};
     size_t hlen = 0;
     hdr[0] = 0x81U; // FIN + text frame
@@ -274,8 +287,7 @@ void PosixWsServer::send_ws_text(int fd, const char* data, size_t len) {
         hdr[3] = static_cast<uint8_t>(len & 0xFFU);
         hlen = 4;
     }
-    send_all(fd, hdr, hlen);
-    send_all(fd, data, len);
+    return send_all(fd, hdr, hlen) && send_all(fd, data, len);
 }
 
 void PosixWsServer::send_ws_close(int fd, uint16_t code) {
@@ -284,7 +296,7 @@ void PosixWsServer::send_ws_close(int fd, uint16_t code) {
         static_cast<uint8_t>((code >> 8) & 0xFFU),
         static_cast<uint8_t>(code & 0xFFU)
     };
-    send_all(fd, frame, sizeof(frame));
+    (void)send_all(fd, frame, sizeof(frame));
 }
 
 void PosixWsServer::broadcast_state(const core::CommanderEngine& engine, uint64_t now_ms) {
@@ -295,9 +307,12 @@ void PosixWsServer::broadcast_state(const core::CommanderEngine& engine, uint64_
     const size_t n = web::format_state_json(engine, now_ms, json_buf);
     if (n == 0) return;
 
-    for (const auto& c : clients_) {
+    for (auto& c : clients_) {
         if (c.is_ws && c.authed && c.fd >= 0) {
-            send_ws_text(c.fd, json_buf, n);
+            if (!send_ws_text(c.fd, json_buf, n)) {
+                close(c.fd);
+                c.fd = -1;
+            }
         }
     }
 }
@@ -322,9 +337,12 @@ void PosixWsServer::broadcast_logs(const core::CommanderEngine& engine) {
         if (log->get_entry(cur, entry)) {
             const size_t n = web::format_log_entry_ws_json(engine.game_epoch(), entry, log_buf);
             if (n > 0 && listen_fd_ >= 0 && !clients_.empty()) {
-                for (const auto& c : clients_) {
+                for (auto& c : clients_) {
                     if (c.is_ws && c.authed && c.fd >= 0) {
-                        send_ws_text(c.fd, log_buf, n);
+                        if (!send_ws_text(c.fd, log_buf, n)) {
+                            close(c.fd);
+                            c.fd = -1;
+                        }
                     }
                 }
             }
@@ -653,6 +671,8 @@ bool PosixWsServer::poll_once(core::CommanderEngine& engine, const hal::BoardCap
         const int cfd = accept(listen_fd_, nullptr, nullptr);
         if (cfd < 0) break;
         fcntl(cfd, F_SETFL, fcntl(cfd, F_GETFL, 0) | O_NONBLOCK);
+        const int one = 1;
+        setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
         clients_.push_back(Client{cfd, false, false, {}});
     }
 

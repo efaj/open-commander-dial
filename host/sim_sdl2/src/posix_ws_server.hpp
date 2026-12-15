@@ -72,7 +72,7 @@ private:
                         const core::CommanderEngine& engine);
     void handle_api_log(Client& c, std::string_view target, const core::CommanderEngine& engine);
     bool handle_ws_frames(Client& c, core::CommanderEngine& engine, uint64_t now_ms);
-    void send_ws_text(int fd, const char* data, size_t len);
+    bool send_ws_text(int fd, const char* data, size_t len);
     void send_ws_close(int fd, uint16_t code);
 
     int listen_fd_{-1};
