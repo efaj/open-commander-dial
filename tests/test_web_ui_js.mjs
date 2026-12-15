@@ -449,12 +449,23 @@ async function runLiveSimWsCheck() {
   const sim = spawn(simBin, [
     '--seat', '0', '--res', '360', '--pin', '7391',
     '--host', '--ws-server', '--http-port', '0', '--udp-port', '45979', '--headless-ticks', '250'
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  ], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, SDL_VIDEODRIVER: 'dummy', SDL_AUDIODRIVER: 'dummy' }
+  });
 
   try {
     let stdout = '';
+    let stderr = '';
+    sim.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
     const qrPort = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Timeout waiting for sim HTTP port: ' + stdout)), 5000);
+      const timer = setTimeout(() => reject(new Error(`Timeout waiting for sim HTTP port: stdout=${stdout} stderr=${stderr}`)), 15000);
+      sim.on('exit', (code, sig) => {
+        clearTimeout(timer);
+        reject(new Error(`sim exited early code=${code} sig=${sig}\nstdout:${stdout}\nstderr:${stderr}`));
+      });
       sim.stdout.on('data', (chunk) => {
         stdout += chunk.toString();
         const m = stdout.match(/HTTP\/WS listening on [^:]+:(\d+)/);

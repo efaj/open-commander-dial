@@ -13,6 +13,9 @@ concurrency:
 jobs:
   host-tests-and-sanitizers:
     runs-on: ubuntu-24.04
+    env:
+      SDL_VIDEODRIVER: dummy
+      SDL_AUDIODRIVER: dummy
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
