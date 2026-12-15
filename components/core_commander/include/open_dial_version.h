@@ -5,7 +5,7 @@
 #include <cstring>
 #include <string_view>
 
-#define OPEN_DIAL_VERSION_STRING "0.1.0" // x-release-please-version
+#define OPEN_DIAL_VERSION_STRING "0.1.1" // x-release-please-version
 
 #ifndef OPEN_DIAL_DEFAULT_OTA_MANIFEST_URL
 #define OPEN_DIAL_DEFAULT_OTA_MANIFEST_URL "https://efaj.github.io/open-commander-dial/ota/manifest.json"
