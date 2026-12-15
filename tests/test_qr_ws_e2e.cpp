@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <string>
 #include <string_view>
@@ -47,6 +48,8 @@ int connect_nonblocking_with_pump(const char* ip, uint16_t port, HeadlessPod& po
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
     assert(fd >= 0);
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    const int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -165,6 +168,18 @@ bool ws_recv_frame_pump(WsClient& c, HeadlessPod& pod, uint8_t& out_opcode, std:
         }
     }
     return false;
+}
+
+void advance_and_drain(WsClient& c, HeadlessPod& pod, uint32_t total_ms) {
+    uint8_t tmp[4096];
+    for (uint32_t t = 0; t < total_ms; t += 20) {
+        pod.advance_time_ms(20);
+        for (;;) {
+            const ssize_t n = recv(c.fd, tmp, sizeof(tmp), 0);
+            if (n <= 0) break;
+            c.rx.insert(c.rx.end(), tmp, tmp + n);
+        }
+    }
 }
 
 void ws_send_masked_text(WsClient& c, std::string_view text, HeadlessPod& pod) {
@@ -334,12 +349,12 @@ static void test_scenario_5_qr_and_ws_e2e() {
 
     // Return Host to MainLife and advance +3000ms + spin -3 (40 -> 37)
     p1.ui.set_screen_mode(ui::ScreenMode::MainLife, pod.now_ms());
-    pod.advance_time_ms(3000);
+    advance_and_drain(phone, pod, 3000);
     pod.inject_encoder(0, -3, 20);
-    pod.advance_time_ms(40);
+    advance_and_drain(phone, pod, 40);
 
     bool saw_spin = false;
-    for (int tries = 0; tries < 10; ++tries) {
+    for (int tries = 0; tries < 200; ++tries) {
         if (!ws_recv_frame_pump(phone, pod, op, msg)) break;
         if (op == 0x1 && msg.find("\"life\":37") != std::string::npos) {
             saw_spin = true;
@@ -352,7 +367,7 @@ static void test_scenario_5_qr_and_ws_e2e() {
     // 4. Phone claims Seat 4 (seat=3): set life=26 and cmd=5 (auto-life -> 21) -> all 4 dials converge
     ws_send_masked_text(phone, R"({"op":"set","seat":3,"field":"life","sub":0,"val":26})", pod);
     ws_send_masked_text(phone, R"({"op":"set","seat":3,"field":"cmd","sub":0,"val":5})", pod);
-    pod.advance_time_ms(80);
+    advance_and_drain(phone, pod, 80);
 
     for (size_t i = 0; i < 4; ++i) {
         assert(pod.node(i).engine.seat_life(0) == 37);
@@ -362,10 +377,10 @@ static void test_scenario_5_qr_and_ws_e2e() {
 
     // 5. Peer P2 rolls D20 -> Host records in GameEventLog and pushes structured incremental WS {"op":"log",...} <= 128 B
     const uint8_t p2_roll = pod.node(1).engine.trigger_rng(1, core::RngKind::D20, 0x7777U, pod.now_ms());
-    pod.advance_time_ms(60);
+    advance_and_drain(phone, pod, 60);
     bool saw_roll_log = false;
     const std::string new_pat = "\"new\":" + std::to_string(p2_roll);
-    for (int tries = 0; tries < 16; ++tries) {
+    for (int tries = 0; tries < 400; ++tries) {
         if (!ws_recv_frame_pump(phone, pod, op, msg)) break;
         if (op == 0x1 && msg.find("\"op\":\"log\"") != std::string::npos) {
             assert(msg.size() <= web::kMaxWsLogJsonSize);
@@ -383,7 +398,7 @@ static void test_scenario_5_qr_and_ws_e2e() {
     // 6. Generate > 40 events and verify GET /api/log PIN guard & pagination across 2 pages
     for (int k = 0; k < 42; ++k) {
         p1.engine.trigger_rng(0, core::RngKind::D6, static_cast<uint32_t>(k + 1), pod.now_ms() + 10);
-        pod.advance_time_ms(20);
+        advance_and_drain(phone, pod, 20);
     }
     {
         const int hfd = connect_nonblocking_with_pump(connect_ip, parsed_port, pod);
