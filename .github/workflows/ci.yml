@@ -48,7 +48,7 @@ jobs:
           ./build_host/host/sim_sdl2/open_commander_sim --seat 0 --res 240 --udp-port 45992 --demo-owner --theme chrono --headless-dump qa_pngs/qa_240.png
 
       - name: Upload headless PNG QA artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: headless-ui-pngs
           path: qa_pngs/
